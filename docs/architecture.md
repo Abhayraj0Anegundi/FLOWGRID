@@ -64,7 +64,7 @@ The dashboard shows a worker as online if it was seen within the last three hear
 
 ## Retry scheduling
 
-When a handler raises and attempts remain, the worker marks the attempt `FAILED`, sets the task to `RETRYING` and inserts an outbox record due after `min(60, 3 × 2^(attempt − 1))` seconds: 3, 6, 12, then 24. A task allows at most 5 attempts. When none remain, it becomes `FAILED`.
+When a handler raises and attempts remain, the worker marks the attempt `FAILED`, sets the task to `RETRYING` and inserts an outbox record due after `min(60, 3 × 2^(attempt − 1))` seconds: 3, 6, 12, then 24. The attempt limit, `max_attempts`, is set when a task is created: the API accepts 1 to 5 and defaults to 3. When no attempts remain, the task becomes `FAILED`.
 
 The dispatcher does not publish the record before it is due. That alone is not enough, because an older message for the same task can still arrive. So before claiming a `RETRYING` task, the worker checks, using the database clock, for an outbox record of that task whose due time is still in the future. If there is one, the task is not claimed:
 
