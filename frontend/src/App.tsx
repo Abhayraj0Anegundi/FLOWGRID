@@ -491,7 +491,7 @@ function App() {
                 />
                 <HealthCard title="PostgreSQL" icon={<Database size={20} />} detail="Database readiness check" {...dependencyState(readiness, 'postgres')} />
                 <HealthCard title="Redis" icon={<Radio size={20} />} detail="Redis connectivity check" {...dependencyState(readiness, 'redis')} />
-                <HealthCard title="Dispatcher" icon={<Send size={20} />} status="Not monitored" detail="No dispatcher heartbeat or health endpoint is currently configured." healthy={null} unmonitored />
+                <HealthCard title="Dispatcher" icon={<Send size={20} />} status="Not monitored" detail="Health endpoint not configured" healthy={null} unmonitored />
               </div>
 
               <section className="panel">
