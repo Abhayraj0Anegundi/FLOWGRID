@@ -1,163 +1,199 @@
 # FLOWGRID
 
-**A distributed task execution control plane.** FLOWGRID accepts typed tasks through a FastAPI service, stores task state in PostgreSQL, publishes committed dispatch intents through a transactional outbox to Redis Streams, and processes work in independent Python worker processes. A React dashboard reads live task and worker data from the API.
+**A distributed task execution platform built on FastAPI, PostgreSQL, Redis Streams and independent Python workers, with a React dashboard.**
 
-> Current scope: a local-development MVP. It demonstrates durable task submission, Redis Stream delivery, conditional task claiming, execution attempts, bounded retries, worker heartbeats and stale-lease recovery. It is not an authenticated multi-tenant or production-hardened service.
+You submit a task over HTTP, and one of several worker processes runs it in the background. The hard part is everything that can go wrong in between: a service crashes between saving a task and queueing it, a message is delivered twice, a worker dies halfway through, or a user cancels a task at the instant it finishes. FLOWGRID is a study of how to keep task state correct through those cases.
 
-## What is implemented
+It is a local-development project, **not a production-ready service**. See [Limitations](#limitations).
 
-- FastAPI API with liveness and dependency readiness endpoints.
-- PostgreSQL persistence using SQLAlchemy 2.x and Alembic migrations.
-- Transactional outbox: task row and dispatch intent are committed together.
-- Redis Streams consumer group for queue delivery.
-- Independent worker process with atomic task claiming and attempt history.
-- At-least-once delivery handling and duplicate-message protection at task claim time.
-- Bounded exponential retry scheduling and task lease recovery.
-- Safe demo handlers: `demo.echo`, `demo.add`, `demo.delay`, `demo.fail_once`, `demo.fail`.
-- Task create/list/detail/cancel/attempt-history endpoints.
-- Database-backed overview statistics and heartbeat-derived worker status.
-- React + TypeScript dashboard with task submission, task details, attempts, worker fleet and status breakdown.
-- Isolated SQLite-backed unit/API tests and frontend production build.
+**In two minutes:**
+
+- **Design:** PostgreSQL holds all task state; Redis Streams only carries task IDs; a transactional outbox connects the two. See [Architecture](#architecture).
+- **Reliability work:** three concurrency and recovery bugs found, reproduced with tests and fixed. See [Reliability and failure handling](#reliability-and-failure-handling).
+- **Evidence:** 72 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, [passing in GitHub Actions](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887). See [Testing and verification](#testing-and-verification).
+
+## Contents
+
+- [Key capabilities](#key-capabilities)
+- [Architecture](#architecture)
+- [Engineering decisions](#engineering-decisions)
+- [Reliability and failure handling](#reliability-and-failure-handling)
+- [Technology stack](#technology-stack)
+- [Local setup (Windows)](#local-setup-windows)
+- [Testing and verification](#testing-and-verification)
+- [Limitations](#limitations)
+- [Project structure](#project-structure)
+
+## Key capabilities
+
+| Capability | What it does |
+|---|---|
+| Task submission API | FastAPI endpoints to create, list, inspect and cancel tasks |
+| Durable state | Tasks, attempts, workers and the outbox are stored in PostgreSQL, with Alembic migrations |
+| Transactional outbox | A task and its "please dispatch me" record are committed in one transaction |
+| Dispatcher | A separate process that publishes outbox records to Redis |
+| Queue | A Redis Stream read through a consumer group |
+| Independent workers | Any number of worker processes, each claiming tasks with a row lock |
+| Attempt history | Every execution is recorded with its worker, outcome, error and timestamps |
+| Retries | Exponential backoff (3s, 6s, 12s, ... capped at 60s), up to 5 attempts |
+| Heartbeats and leases | A running task holds a 60-second lease that its worker renews every 10 seconds |
+| Crash recovery | Tasks with expired leases are rescheduled, or failed if no attempts remain |
+| Cancellation | Safe against a worker claiming or finishing the task at the same moment |
+| Dashboard | Task submission and inspection, worker fleet, an execution health view (API, PostgreSQL, Redis) and a queue topology view (a static diagram of the pipeline) |
+
+Task types are a fixed allowlist of demo handlers (`demo.echo`, `demo.add`, `demo.delay`, `demo.fail_once`, `demo.fail`). The system does not run arbitrary user code.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    UI[React dashboard] --> API[FastAPI]
-    CLIENT[API client] --> API
-    API --> DB[(PostgreSQL)]
-    API --> OUTBOX[Transactional outbox]
-    OUTBOX --> DISP[Outbox dispatcher]
-    DISP --> REDIS[(Redis Streams)]
-    REDIS --> W1[Worker process 1]
-    REDIS --> W2[Worker process 2]
-    REDIS --> WN[Worker process N]
-    W1 --> DB
-    W2 --> DB
-    WN --> DB
-    API --> DB
+    Browser[Browser] --> Frontend["Frontend<br/>React app served by Nginx"]
+    Frontend -->|HTTP| API[FastAPI]
+    API -->|"one transaction:<br/>task + outbox record"| PG[("PostgreSQL<br/>source of truth")]
+    Dispatcher[Dispatcher] -->|"reads due outbox records"| PG
+    Dispatcher -->|XADD| Redis[("Redis Stream")]
+    Redis -->|"consumer group"| Workers["Workers (1..N)"]
+    Workers -->|"claim with row lock,<br/>save outcome"| PG
+    Workers -.->|"heartbeat: renew lease"| PG
+    Workers -.->|"heartbeat: keep message owned"| Redis
+    Workers -.->|"retry or lease recovery:<br/>new delayed outbox record"| PG
 ```
 
-PostgreSQL is the source of truth for task state. Redis transports work but does not own task status. The dispatcher can publish a duplicate if it crashes after `XADD` but before marking an outbox record published; workers use a conditional database update to ensure only one delivery claims a task in a given state. This is **at-least-once delivery**, not exactly-once execution. Task handlers should therefore be idempotent, especially before adding external side effects.
+The path of one task:
 
-## Repository structure
+1. The API saves the task as `PENDING` together with an outbox record.
+2. The dispatcher publishes the task ID to the Redis Stream.
+3. A worker locks the task row, marks it `RUNNING`, records an attempt and sets a lease.
+4. While the handler runs, a background thread renews the lease.
+5. The worker locks the row again, checks it still owns the task, saves the outcome and acknowledges the message.
 
-```text
-FLOWGRID/
-├── backend/
-│   ├── app/
-│   │   ├── api/routes/       # Health, tasks, attempts, stats, workers
-│   │   ├── core/             # Settings
-│   │   ├── db/               # SQLAlchemy base, engine, session dependency
-│   │   ├── models/           # Tasks, attempts, outbox, workers
-│   │   ├── queue/            # Redis client and outbox dispatcher
-│   │   ├── schemas/          # Pydantic API schemas
-│   │   ├── services/         # Task creation/list/cancellation
-│   │   └── workers/          # Safe handlers and Redis consumer
-│   ├── migrations/           # Alembic migrations
-│   ├── tests/                # Isolated unit and API tests
-│   ├── Dockerfile
-│   ├── alembic.ini
-│   └── requirements.txt
-├── frontend/                 # React + TypeScript + Vite dashboard
-├── docs/                     # Architecture, API and demo notes
-├── docker-compose.yml
-└── README.md
+If the attempt fails, the worker writes a new outbox record that becomes due after the backoff delay. If the worker disappears, the lease expires and another worker's recovery pass does the same.
+
+### Task lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> RUNNING: claimed by a worker
+    RUNNING --> COMPLETED
+    RUNNING --> RETRYING: failed or lease expired, attempts remain
+    RETRYING --> RUNNING: after backoff delay
+    RUNNING --> FAILED: no attempts remain
+    PENDING --> CANCELLED
+    RETRYING --> CANCELLED
+    RUNNING --> CANCELLED
 ```
 
-## Requirements
+## Engineering decisions
 
-- Python 3.12
-- Docker Desktop with Docker Compose v2
-- Node.js 20+ (22 recommended) and npm, if running the frontend outside Docker
-- Git (optional for local version control)
+**Why PostgreSQL is the source of truth.** Task state needs transactions and row locks: "claim this task only if nobody else has" must be atomic. Redis never decides a task's status, so a lost or duplicated message cannot by itself change one.
 
-## Fastest path: run the complete stack with Docker
+**Why a transactional outbox.** Writing to PostgreSQL and then to Redis is two separate operations, and a crash between them would leave a saved task that is never run. Instead, the API writes the task and an outbox record in one database transaction, and the dispatcher publishes the record afterwards, retrying until it succeeds.
 
-From the repository root in PowerShell:
+**Why Redis Streams.** It transports work to many workers. A consumer group gives each message to one worker and remembers it until acknowledged, so a message held by a dead worker can be reclaimed (`XAUTOCLAIM`).
+
+**Why delivery is at-least-once, not exactly-once.** The dispatcher publishes a message *before* marking the outbox record as published. A crash in between publishes it again, which is better than losing it. Duplicate messages are mostly harmless because a worker can only claim a task that is `PENDING` or `RETRYING`. But if a worker is presumed dead and its task is retried, the handler can run twice. Handlers with external side effects need to be idempotent.
+
+**Why workers lock the task row.** Claiming, saving an outcome, cancelling and lease recovery all change the same row. Each takes a PostgreSQL row lock first, so they happen one at a time and each sees what the previous one committed. The lock is held only for these short transactions, never while a handler runs.
+
+**Why leases, renewed by a separate thread.** The database cannot tell a slow worker from a dead one. A lease is a deadline: a live worker keeps pushing it forward, a dead one cannot. Renewal runs in a background thread because the handler blocks the main one.
+
+**Why retries wait.** Retrying immediately tends to hit the same temporary fault again and adds load to whatever is struggling. The delay doubles with each attempt, and it is enforced when a worker claims the task, not only when the message is published.
+
+## Reliability and failure handling
+
+| Failure | Handling |
+|---|---|
+| Crash after saving a task, before queueing it | The outbox record is still there; the dispatcher publishes it |
+| Redis unavailable when publishing | The outbox record stays unpublished and is retried |
+| Same message delivered twice | Only a `PENDING` or `RETRYING` task can be claimed |
+| Handler raises an error | Attempt recorded as `FAILED`; retried with backoff until attempts run out |
+| Worker dies mid-task | Lease expires; the task is rescheduled |
+| A presumed-dead worker comes back | It no longer owns the task, so its result is discarded |
+
+Three bugs in these paths were found, reproduced with tests and fixed.
+
+### A. Retry backoff could be bypassed
+
+- **Scenario:** a task was waiting for its retry, and an older, reclaimed Redis message for the same task arrived. The worker ran it immediately, skipping the delay.
+- **Fix:** before claiming a `RETRYING` task, the worker checks, using the database clock, whether the scheduled retry is due. An old message is discarded; the retry's own message, if it arrives early, is left pending and redelivered later.
+
+### B. Cancellation could race with a finishing worker
+
+- **Scenarios:** a cancellation arriving while a worker saved its result could be overwritten. A cancelled task whose handler then raised an error was put back into `RETRYING`. A cancelled task could keep an attempt marked `RUNNING` forever if its worker died.
+- **Fix:** cancellation and outcome saving both lock the task row and re-read it. Whichever commits first wins, and the other sees it. Cancellation closes the running attempt in the same transaction.
+
+### C. A late worker could rewrite attempt history
+
+- **Scenario:** a worker's lease expired, so recovery marked its attempt `FAILED`. The task was then cancelled. When the late worker finally returned, it changed that old attempt to `CANCELLED`, hiding the fact that it had timed out.
+- **Fix:** an attempt already marked `FAILED` is left as it is.
+
+The tests for B and C are in [`backend/tests/integration/`](backend/tests/integration/); the tests for A are in [`backend/tests/test_worker_logic.py`](backend/tests/test_worker_logic.py).
+
+## Technology stack
+
+| Layer | Technology (as set in repository configuration) |
+|---|---|
+| API | Python 3.12, FastAPI (>=0.115), Uvicorn, Pydantic 2 |
+| Persistence | PostgreSQL 16, SQLAlchemy 2, Alembic, psycopg 3 |
+| Queue | Redis 7 Streams, redis-py (5 or 6) |
+| Frontend | React 18, TypeScript 5.7, Vite 6, served by Nginx 1.27 |
+| Tests | pytest 8 |
+| Infrastructure | Docker Compose, GitHub Actions |
+
+## Local setup (Windows)
+
+**You need:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) and Git.
+
+### Start
+
+In PowerShell:
 
 ```powershell
-Copy-Item .env.example .env
-# Optional: edit the local-only database name/user/password in .env.
+git clone https://github.com/Abhayraj0Anegundi/FLOWGRID.git
+cd FLOWGRID
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 docker compose up --build -d
 ```
 
-The `migrate` service applies Alembic migrations before the API, dispatcher and worker start. The frontend is served by Nginx and proxies API requests to the backend.
+Compose starts seven services: `postgres`, `redis`, `migrate` (applies database migrations, then exits), `api`, `dispatcher`, `worker` and `frontend`.
 
-Open:
+### Open
 
-- Dashboard: <http://localhost:8080>
-- API docs: <http://localhost:8000/docs>
-- Liveness: <http://localhost:8000/health>
-- Readiness (PostgreSQL + Redis): <http://localhost:8000/ready>
+| What | Address |
+|---|---|
+| Dashboard | <http://localhost:8081> |
+| API documentation | <http://localhost:8000/docs> |
+| Liveness | <http://localhost:8000/health> |
+| Readiness (PostgreSQL and Redis) | <http://localhost:8000/ready> |
 
-View service state and logs:
+PostgreSQL and Redis are deliberately not exposed to the host; only the other containers can reach them.
 
-```powershell
-docker compose ps
-docker compose logs -f api dispatcher worker
-```
+**One-click alternative:** double-click `Start-FLOWGRID.bat`. It starts Docker Desktop if needed, creates `.env` if missing, builds and starts the stack, submits a demo task and opens the dashboard.
 
-Scale to multiple independent workers:
-
-```powershell
-docker compose up --scale worker=3 -d
-```
-
-Stop the stack:
+### Try it
 
 ```powershell
-docker compose down
+$body = @{ task_type = "demo.fail_once"; payload = @{}; max_attempts = 3 } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/tasks -ContentType "application/json" -Body $body
 ```
 
-To delete local database and Redis data volumes as well (destructive):
+The first attempt fails on purpose and the retry succeeds. Open the task in the dashboard to see both attempts. A longer walkthrough is in [docs/demo.md](docs/demo.md).
+
+### Operate
 
 ```powershell
-docker compose down -v
+docker compose ps                             # service status
+docker compose logs -f api dispatcher worker  # follow logs
+docker compose up --scale worker=3 -d         # run three workers
+docker compose down                           # stop; data is kept
 ```
 
-## Run services individually on Windows
+`docker compose down -v` also **permanently deletes** the database and Redis data.
 
-Start the infrastructure first:
+### Frontend development
 
-```powershell
-Copy-Item .env.example .env
-docker compose up -d postgres redis
-```
-
-Prepare the backend:
-
-```powershell
-cd backend
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-Copy-Item .env.example .env
-```
-
-Run the migration and API (keep this terminal open):
-
-```powershell
-alembic upgrade head
-uvicorn app.main:app --reload
-```
-
-In separate terminals, activate the same virtual environment and run:
-
-```powershell
-# Outbox dispatcher
-python -m app.queue.dispatcher
-```
-
-```powershell
-# Independent worker
-python -m app.workers.runner
-```
-
-For more workers, start another terminal and run another worker process. The default worker identifier includes hostname and process ID to distinguish local processes.
-
-Run the frontend in another terminal:
+With the stack running, and Node.js 22 installed:
 
 ```powershell
 cd frontend
@@ -165,104 +201,153 @@ npm install
 npm run dev
 ```
 
-Vite serves the dashboard at <http://localhost:5173> and proxies API requests to `http://localhost:8000`.
+Vite serves the dashboard at <http://localhost:5173> and forwards API requests to port 8000.
 
-## Example task submission
-
-Create an addition task:
-
-```powershell
-$body = @{ task_type = "demo.add"; payload = @{ a = 24; b = 18 }; max_attempts = 3 } | ConvertTo-Json -Depth 5
-Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/tasks -ContentType "application/json" -Body $body
-```
-
-The API returns `202 Accepted` with a task in `PENDING` state. The dispatcher publishes the outbox message, a worker claims it, and the task eventually reaches `COMPLETED` with a result of `42`.
-
-To demonstrate a retry that eventually succeeds, submit `demo.fail_once` with an empty payload and `max_attempts` set to 3. The first attempt fails in a controlled way; the retry succeeds. Use `demo.fail` to demonstrate a terminal failure after the configured attempts.
-
-## API endpoints
+## API
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/health` | API process liveness only |
-| GET | `/ready` | PostgreSQL and Redis dependency readiness |
-| POST | `/api/v1/tasks` | Persist and enqueue a task |
-| GET | `/api/v1/tasks` | List tasks with pagination and filters |
-| GET | `/api/v1/tasks/{task_id}` | Retrieve task details |
-| POST | `/api/v1/tasks/{task_id}/cancel` | Request cancellation |
-| GET | `/api/v1/tasks/{task_id}/attempts` | Retrieve execution attempt history |
-| GET | `/api/v1/stats` | Database-backed task and active-worker counts |
-| GET | `/api/v1/workers` | Worker registry with heartbeat-derived status |
+| GET | `/health` | API process liveness |
+| GET | `/ready` | PostgreSQL and Redis readiness |
+| POST | `/api/v1/tasks` | Create a task (`202 Accepted`) |
+| GET | `/api/v1/tasks` | List tasks, with pagination and filters |
+| GET | `/api/v1/tasks/{task_id}` | Task details |
+| POST | `/api/v1/tasks/{task_id}/cancel` | Cancel a task |
+| GET | `/api/v1/tasks/{task_id}/attempts` | Attempt history |
+| GET | `/api/v1/stats` | Task counts and active workers |
+| GET | `/api/v1/workers` | Worker registry and heartbeat status |
 
-Interactive API documentation is available at `/docs` when the API is running.
+More detail: [docs/api.md](docs/api.md).
 
-## Task lifecycle
+## Testing and verification
 
-```mermaid
-stateDiagram-v2
-    [*] --> PENDING
-    PENDING --> RUNNING
-    RUNNING --> COMPLETED
-    RUNNING --> RETRYING: attempt failed, retries remain
-    RETRYING --> RUNNING
-    RUNNING --> FAILED: max attempts reached
-    PENDING --> CANCELLED
-    RETRYING --> CANCELLED
-    RUNNING --> CANCELLED: cancellation requested
+### Continuous integration
+
+[GitHub Actions](.github/workflows/backend-tests.yml) runs the backend tests on pushes and pull requests to `main` or `master`, and on manual dispatch. The workflow:
+
+1. starts a disposable PostgreSQL 16 service and waits until it is healthy;
+2. sets `TEST_POSTGRES_URL`, which enables the PostgreSQL integration tests, and fails if it is missing;
+3. runs the complete backend suite: 40 tests on SQLite and 32 on PostgreSQL.
+
+**Latest recorded run:** [72 passed, 0 failed, 0 skipped, 1 warning](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48583575291) on 10 December 2026, at commit `501f12c`, triggered by [pull request #1](https://github.com/Abhayraj0Anegundi/FLOWGRID/pull/1). An [earlier manual run](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887) at commit `ee4f88c` also passed all 72 tests.
+
+CI uses a fake Redis and does not build the frontend.
+
+### Local results
+
+Run on 10 December 2026, at commit `1221b93`:
+
+| Check | Environment | Result |
+|---|---|---|
+| Unit and API tests | SQLite in memory, fake Redis | 40 passed |
+| Cancellation integration tests | Real PostgreSQL 16, fake Redis | 11 passed |
+| Lease recovery integration tests | Real PostgreSQL 16, fake Redis | 21 passed |
+| Smoke test (success, retry, terminal failure) | Real API, dispatcher, worker, PostgreSQL and Redis | 3 of 3 passed (run manually) |
+| Heartbeat and lease renewal check | Real PostgreSQL and Redis | passed (run manually) |
+| Frontend type check and production build | Node 22 | passed |
+
+SQLite ignores row locks, so concurrency behaviour is tested only on PostgreSQL. To test a race, a test pauses one transaction just before it commits and waits until PostgreSQL reports the other as blocked, so the result does not depend on timing.
+
+No automated test uses a real Redis, and there are no frontend tests.
+
+Full record: [docs/verification.md](docs/verification.md).
+
+### Run the tests
+
+All backend tests, including PostgreSQL, using only Docker. From the repository root:
+
+```powershell
+docker network create flowgrid-test
+docker run -d --rm --name flowgrid-test-db --network flowgrid-test -e POSTGRES_PASSWORD=test postgres:16-alpine
+Start-Sleep -Seconds 10
+docker run --rm --network flowgrid-test -v "${PWD}\backend:/src:ro" -w /src -e TEST_POSTGRES_URL=postgresql+psycopg://postgres:test@flowgrid-test-db:5432/postgres python:3.12-slim sh -c "pip install -q -r requirements.txt && python -m pytest -q -p no:cacheprovider"
+docker rm -f flowgrid-test-db
+docker network rm flowgrid-test
 ```
 
-`RUNNING` tasks receive a lease deadline. If a worker disappears and the lease expires, another worker's recovery loop can move the task to `RETRYING` and write a new outbox message, or mark it `FAILED` if attempts are exhausted. Redis consumer-group pending entries are also reclaimed using `XAUTOCLAIM` after the configured worker lease interval.
+This uses a temporary database and does not touch your FLOWGRID data.
 
-Cancellation is cooperative: it updates task state, but it does not forcibly terminate an in-progress Python handler. A handler already executing may finish its local work before the worker observes the cancellation state and refrains from persisting a completed result.
-
-## Tests and build
-
-Backend unit/API tests use an isolated in-memory SQLite database and do not require Docker, PostgreSQL or Redis:
+With Python 3.12 installed, the SQLite tests alone need no Docker (the PostgreSQL tests are reported as skipped):
 
 ```powershell
 cd backend
-python -m pytest -q
+py -3.12 -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m pytest -q
 ```
 
-The tests cover health, task creation and outbox persistence, retrieval, validation, pagination, cancellation, stats and deterministic handlers. Infrastructure-specific behaviour such as Redis consumer groups, PostgreSQL locking, migrations against a live server and worker crash recovery should additionally be integration-tested with the Docker stack; those checks are not replaced by SQLite tests.
-
-Frontend production build:
+With the stack running, the smoke test submits three real tasks (needs Python on the host):
 
 ```powershell
-cd frontend
-npm install
-npm run build
+python flowgrid_smoke_test.py
 ```
 
-## Configuration and security notes
+## Limitations
 
-- `.env.example` contains local development defaults only. Copy it to `.env` for Compose and to `backend/.env` for direct backend execution.
-- Never commit `.env` or production credentials.
-- The included Compose password is for local development only and must be replaced for any non-local deployment.
-- This MVP has no user authentication, authorization, rate limiting or tenant isolation. Do not expose it publicly as-is.
-- Task types are allowlisted. The system does not execute arbitrary user code or shell commands.
-- `demo.delay` is capped at 10 seconds to keep demonstrations bounded.
-- Metrics are derived from persisted task and worker records; there are no fabricated sample counters.
+**Execution semantics**
 
-## Known limitations and future work
+- **A handler can run more than once.** If a worker dies or loses its lease after the handler has done some or all of its work, but before the outcome is saved, the task is retried and the handler runs again. A worker that lost its lease may even still be running while the retry runs. Its result is discarded, but anything its handler did, such as calling an external service, is not undone. Handlers with side effects need to be idempotent.
+- **Cancellation does not stop a running handler.** The task is marked `CANCELLED` immediately, but the handler carries on until it returns or raises. Its outcome is discarded and no retry is scheduled, but its side effects still happen, including any that occur after the cancellation. `CANCELLED` does not mean nothing ran.
+- **There is no execution timeout.** Leases detect a dead worker, not a stuck handler:
 
-- Add authentication/authorization before any shared or internet-facing deployment.
-- Add worker-side cooperative cancellation checkpoints for longer-running handlers.
-- Expand integration tests for PostgreSQL, Redis, outbox failure windows, pending-entry reclaim and simultaneous workers.
-- Add structured log correlation IDs and metrics export.
-- Consider retention policies for task payloads and attempt history.
-- Add pagination controls beyond the dashboard's first 40 task rows.
-- Evaluate transaction isolation, outbox dispatch concurrency and poison-message handling under load.
+  | | Worker process dies | Handler hangs, process stays alive |
+  |---|---|---|
+  | Heartbeat thread | Dies with the process | Keeps running |
+  | Lease | No longer renewed, so it expires within 60 seconds | Renewed every 10 seconds, indefinitely |
+  | Task | Rescheduled by the next recovery pass of a free worker, or failed if no attempts remain | Stays `RUNNING` and is never recovered |
 
-See `docs/architecture.md`, `docs/api.md`, `docs/operations.md`, `docs/demo.md` and `docs/verification.md` for additional detail and the exact verification status of this archive.
+  A hung handler needs manual action. Restarting its worker lets the lease expire, so the task is retried. Cancelling the task marks it `CANCELLED`, but the worker stays stuck until it is restarted.
+- Each worker runs one task at a time.
 
+**Operations**
 
-## Windows one-click launcher
+- The dispatcher has no heartbeat or health check. If it stops, newly submitted tasks remain `PENDING` and tasks awaiting a scheduled retry remain `RETRYING`. The dashboard does not identify the dispatcher as the cause.
+- If Redis loses a message after it has been published, nothing publishes it again, and the task stays `PENDING` or `RETRYING`. Lease recovery only looks at `RUNNING` tasks.
+- A database error while the worker loop is registering the worker or running recovery ends the worker process; Compose restarts it.
+- Several workers recovering several expired tasks at once could deadlock, since rows are locked in no fixed order. This is from reading the code and has not been reproduced.
+- Lease expiry and retry times are set from each process's clock, so significant clock differences between machines would affect them.
+- Outbox records, Redis Stream entries and old worker rows are never cleaned up.
 
-For Windows 11 with Docker Desktop installed, double-click `Start-FLOWGRID.bat` in the project root. The launcher will start Docker Desktop if needed, create `.env` from `.env.example` only when `.env` does not already exist, validate Compose, build and start the stack, wait for API/PostgreSQL/Redis readiness, submit a small `demo.add` task, and open the dashboard. It does not delete Docker volumes or overwrite an existing `.env`.
+**Security and deployment**
 
-To stop the services while preserving database and Redis data, double-click `Stop-FLOWGRID.bat`.
+- No authentication, authorization, rate limiting or tenant isolation, and Compose publishes ports 8000 and 8081 on all network interfaces. **Do not run it on a network you do not trust.**
+- The database password in `.env.example` and `docker-compose.yml` is for local development only.
+- No TLS, backups, metrics export or high availability. No load testing has been done.
 
-### Local database/cache networking
+**Other**
 
-PostgreSQL (5432) and Redis (6379) are intentionally not published to Windows host ports. The API, dispatcher, workers, and migration container access them over Docker Compose's private network. This avoids conflicts with locally installed PostgreSQL/Redis services and does not affect dashboard/API access.
+- Fixes do not repair records written before them.
+- The dashboard shows only the 40 most recent tasks.
+- `demo.delay` is capped at 10 seconds, well under the 60-second lease, so crash recovery is hard to demonstrate by hand.
+- The frontend has no lockfile, so builds may pick up newer dependency versions.
+
+## Project structure
+
+```text
+FLOWGRID/
+├── backend/
+│   ├── app/
+│   │   ├── api/routes/       HTTP endpoints
+│   │   ├── models/           Task, attempt, outbox and worker tables
+│   │   ├── services/         Task creation and cancellation
+│   │   ├── queue/            Redis client and outbox dispatcher
+│   │   └── workers/          Consumer loop, heartbeat, lease recovery, handlers
+│   ├── migrations/           Alembic migrations
+│   ├── tests/                SQLite unit and API tests
+│   │   └── integration/      PostgreSQL concurrency tests
+│   └── heartbeat_live_check.py   Manual check against real PostgreSQL and Redis
+├── frontend/src/             React dashboard
+├── docs/                     Architecture, API, operations, demo, verification
+├── .github/workflows/        CI
+├── docker-compose.yml        Local stack
+├── flowgrid_smoke_test.py    End-to-end check against a running stack
+└── Start-FLOWGRID.bat        Windows launcher (Stop-FLOWGRID.bat to stop)
+```
+
+## Further reading
+
+- [Architecture notes](docs/architecture.md)
+- [API reference](docs/api.md)
+- [Local operations](docs/operations.md)
+- [Demo script](docs/demo.md)
+- [Verification record](docs/verification.md)

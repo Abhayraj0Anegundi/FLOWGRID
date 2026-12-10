@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+import pytest
+
 
 def test_create_task_persists_task_and_outbox(client, db_session_factory):
     from app.models import OutboxMessage, Task
@@ -108,3 +110,79 @@ def test_worker_monitoring_handles_timezone_naive_sqlite_timestamps(client, db_s
     stats = client.get("/api/v1/stats")
     assert stats.status_code == 200
     assert stats.json()["active_workers"] == 1
+
+
+def test_cancelling_running_task_closes_its_attempt(client, db_session_factory):
+    from app.models import Task, TaskAttempt
+
+    task_id = uuid4()
+    with db_session_factory() as session:
+        session.add(Task(
+            id=task_id,
+            task_type="demo.echo",
+            payload={},
+            status="RUNNING",
+            attempts=1,
+            lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+        ))
+        session.flush()
+        session.add(TaskAttempt(task_id=task_id, attempt_number=1, worker_id="busy-worker", status="RUNNING"))
+        session.commit()
+
+    response = client.post(f"/api/v1/tasks/{task_id}/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "CANCELLED"
+    assert response.json()["completed_at"] is not None
+
+    with db_session_factory() as session:
+        assert session.get(Task, task_id).lease_expires_at is None
+        attempt = session.query(TaskAttempt).filter_by(task_id=task_id).one()
+        assert attempt.status == "CANCELLED"
+        assert attempt.completed_at is not None
+
+
+@pytest.mark.parametrize("finished_status", ["COMPLETED", "FAILED"])
+def test_cancelling_finished_task_changes_nothing(client, db_session_factory, finished_status):
+    from app.models import Task, TaskAttempt
+
+    task_id = uuid4()
+    with db_session_factory() as session:
+        session.add(Task(id=task_id, task_type="demo.echo", payload={}, status=finished_status, attempts=1))
+        session.flush()
+        session.add(TaskAttempt(task_id=task_id, attempt_number=1, worker_id="done-worker", status=finished_status))
+        session.commit()
+
+    response = client.post(f"/api/v1/tasks/{task_id}/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == finished_status
+    assert response.json()["completed_at"] is None
+
+    with db_session_factory() as session:
+        assert session.query(TaskAttempt).filter_by(task_id=task_id).one().status == finished_status
+
+
+def test_cancel_is_not_overwritten_when_the_running_handler_then_fails(client, db_session_factory, monkeypatch):
+    from app.models import OutboxMessage, Task, TaskAttempt
+    from app.workers import runner
+
+    class FakeRedis:
+        def xack(self, *args):
+            pass
+
+    task_id = uuid4()
+    with db_session_factory() as session:
+        session.add(Task(id=task_id, task_type="demo.fail", payload={}, max_attempts=3))
+        session.commit()
+
+    def cancel_then_fail(*args):
+        assert client.post(f"/api/v1/tasks/{task_id}/cancel").json()["status"] == "CANCELLED"
+        raise RuntimeError("handler failed after cancellation")
+
+    monkeypatch.setattr(runner, "execute_task", cancel_then_fail)
+    with db_session_factory() as session:
+        runner.process_message(session, FakeRedis(), "worker-test", "1-0", {"task_id": str(task_id)})
+
+    with db_session_factory() as session:
+        assert session.get(Task, task_id).status == "CANCELLED"
+        assert session.query(TaskAttempt).filter_by(task_id=task_id).one().status == "CANCELLED"
+        assert session.query(OutboxMessage).filter_by(task_id=task_id).count() == 0

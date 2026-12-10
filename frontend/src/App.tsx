@@ -1,17 +1,26 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Activity, ArrowUpRight, AudioWaveform, Check, CheckCircle2,
   ChevronDown, ChevronRight, CircleAlert, Clock3, Command, Cpu, FileJson2,
   Filter, Gauge, GitBranch, Layers3, ListTodo, LoaderCircle, Plus, RefreshCw,
   Search, Server, Settings2, TerminalSquare, X, Zap,
 } from 'lucide-react';
-import { api, type Attempt, type Stats, type Task, type TaskStatus, type Worker } from './api';
-
-type Section = 'overview' | 'tasks' | 'workers';
+import { api, type Attempt, type HealthResponse, type ReadinessResult, type Stats, type Task, type TaskStatus, type Worker } from './api';
+type Section = 'overview' | 'tasks' | 'workers' | 'health' | 'topology';
 const statusLabels: Record<TaskStatus, string> = {
   PENDING: 'Queued', RUNNING: 'Running', RETRYING: 'Retrying', COMPLETED: 'Completed', FAILED: 'Failed', CANCELLED: 'Cancelled',
 };
 const initialStats: Stats = { total_tasks: 0, pending_tasks: 0, running_tasks: 0, retrying_tasks: 0, completed_tasks: 0, failed_tasks: 0, cancelled_tasks: 0, active_workers: 0 };
+// Shorter than the 5-second poll, so a hung check is reported before the next one starts.
+const HEALTH_TIMEOUT_MS = 4000;
+
+// undefined means no check has finished yet; null means the last check failed.
+function dependencyState(readiness: ReadinessResult | null | undefined, name: 'postgres' | 'redis') {
+  if (readiness === undefined) return { status: 'Checking…', healthy: null };
+  if (readiness?.[name] === 'ok') return { status: 'Healthy', healthy: true };
+  if (readiness?.[name] === 'error') return { status: 'Unhealthy', healthy: false };
+  return { status: 'Unknown', healthy: null };
+}
 
 function ago(value?: string | null) {
   if (!value) return '—';
@@ -40,6 +49,10 @@ function App() {
   const [stats, setStats] = useState<Stats>(initialStats);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [workers, setWorkers] = useState<Worker[]>([]);
+  const [health, setHealth] = useState<HealthResponse | null | undefined>(undefined);
+  const [readiness, setReadiness] = useState<ReadinessResult | null | undefined>(undefined);
+  const [healthError, setHealthError] = useState('');
+  const healthRequest = useRef<AbortController | null>(null);
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -73,6 +86,56 @@ function App() {
       setLoading(false);
     }
   }, [filter]);
+
+  const refreshHealth = useCallback(async () => {
+    // Let a running check finish, so repeated clicks cannot keep postponing its timeout.
+    if (healthRequest.current) return;
+    const controller = new AbortController();
+    healthRequest.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+
+    const [healthResult, readinessResult] = await Promise.allSettled([
+      api.health(controller.signal),
+      api.readiness(controller.signal),
+    ]);
+    window.clearTimeout(timeout);
+
+    // The effect cleanup dropped this check (the page has gone): discard its result.
+    if (healthRequest.current !== controller) return;
+    healthRequest.current = null;
+
+    const failures: string[] = [];
+
+    if (healthResult.status === 'fulfilled') {
+      setHealth(healthResult.value);
+    } else {
+      setHealth(null);
+      failures.push('API health check failed.');
+    }
+
+    if (readinessResult.status === 'fulfilled') {
+      setReadiness(readinessResult.value);
+    } else {
+      setReadiness(null);
+      failures.push('Dependency readiness check failed.');
+    }
+
+    setHealthError(failures.join(' '));
+  }, []);
+
+  useEffect(() => {
+    void refreshHealth();
+
+    const interval = setInterval(() => {
+      void refreshHealth();
+    }, 5000);
+
+    return () => {
+      clearInterval(interval);
+      healthRequest.current?.abort();
+      healthRequest.current = null;
+    };
+  }, [refreshHealth]);
 
   useEffect(() => { void refresh(); const timer = window.setInterval(() => void refresh(true), 5000); return () => window.clearInterval(timer); }, [refresh]);
 
@@ -139,8 +202,19 @@ function App() {
     } catch (err) { setActionError(err instanceof Error ? err.message : 'Cancellation failed.'); }
   }
 
-  const pageTitle = section === 'overview' ? 'System overview' : section === 'tasks' ? 'Task explorer' : 'Worker fleet';
-  const pageDescription = section === 'overview' ? 'A live view of your distributed execution plane.' : section === 'tasks' ? 'Inspect, filter and control submitted workloads.' : 'Processes consuming work from the Redis stream.';
+ const pageTitle =
+  section === 'overview' ? 'System overview' :
+  section === 'tasks' ? 'Task explorer' :
+  section === 'workers' ? 'Worker fleet' :
+  section === 'health' ? 'Execution health' :
+  'Queue topology';
+
+const pageDescription =
+  section === 'overview' ? 'A live view of your distributed execution plane.' :
+  section === 'tasks' ? 'Inspect, filter and control submitted workloads.' :
+  section === 'workers' ? 'Processes consuming work from the Redis stream.' :
+  section === 'health' ? 'Live status of API services and infrastructure dependencies.' :
+  'Visualize how tasks move through the FLOWGRID execution system.';
 
   return (
     <div className="app-shell">
@@ -153,9 +227,15 @@ function App() {
           <button className={section === 'tasks' ? 'active' : ''} onClick={() => setSection('tasks')}><ListTodo size={17} />Tasks <span className="nav-count">{stats.total_tasks}</span></button>
           <button className={section === 'workers' ? 'active' : ''} onClick={() => setSection('workers')}><Server size={17} />Workers <span className="nav-count">{stats.active_workers}</span></button>
         </nav>
-        <div className="nav-caption section-caption">OBSERVABILITY</div>
-        <div className="nav-static"><Activity size={17} />Execution health</div>
-        <div className="nav-static"><GitBranch size={17} />Queue topology</div>
+       <div className="nav-caption section-caption">OBSERVABILITY</div>
+<nav className="primary-nav">
+  <button className={section === 'health' ? 'active' : ''} onClick={() => setSection('health')}>
+    <Activity size={17} />Execution health
+  </button>
+  <button className={section === 'topology' ? 'active' : ''} onClick={() => setSection('topology')}>
+    <GitBranch size={17} />Queue topology
+  </button>
+</nav>
         <div className="sidebar-bottom">
           <div className="sidebar-status"><span className={`pulse-dot ${connected ? 'online' : 'offline'}`} /><div><strong>{connected ? 'API connected' : 'API disconnected'}</strong><span>{connected ? 'Polling every 5 seconds' : 'Waiting for backend'}</span></div></div>
           <div className="user-mini"><div className="user-avatar">A</div><div><strong>FLOWGRID</strong><span>Developer workspace</span></div><Settings2 size={17} /></div>
@@ -169,7 +249,7 @@ function App() {
 
           {error && <div className="connection-banner"><CircleAlert size={17} /><div><strong>Backend unavailable</strong><span>{error}. Start the Docker Compose stack or run the API locally to populate live data.</span></div><button onClick={() => void refresh()}><RefreshCw size={15} />Retry</button></div>}
 
-          {section !== 'workers' && <section className="metric-grid">
+          {(section === 'overview' || section === 'tasks') && <section className="metric-grid">
             <MetricCard label="Total tasks" value={stats.total_tasks} detail="All submitted workloads" icon={<Layers3 size={17} />} tone="blue" />
             <MetricCard label="In progress" value={stats.running_tasks} detail={`${stats.pending_tasks} queued · ${stats.retrying_tasks} retrying`} icon={<Zap size={17} />} tone="violet" />
             <MetricCard label="Completed" value={stats.completed_tasks} detail={stats.total_tasks ? `${Math.round(stats.completed_tasks / stats.total_tasks * 100)}% of all tasks` : 'No completed tasks yet'} icon={<CheckCircle2 size={17} />} tone="green" />
@@ -188,7 +268,112 @@ function App() {
 
           {section === 'workers' && <section className="panel full-panel"><div className="panel-heading"><div><div className="panel-kicker">EXECUTION FLEET</div><h2>Worker processes <span className="heading-count">{workers.length}</span></h2><p>Workers are considered online only while their heartbeat is fresh.</p></div><button className="button-secondary" onClick={() => void refresh()}><RefreshCw size={15} />Refresh fleet</button></div><WorkerList workers={workers} expanded /></section>}
 
-          <footer className="page-footer"><span><Command size={13} /> FLOWGRID <b>·</b> DISTRIBUTED TASK CONTROL PLANE</span><span>Metrics reflect persisted API data <b>·</b> Auto-refresh 5s</span></footer>
+          {section === 'health' && (
+  <section className="panel full-panel">
+    <div className="panel-heading">
+      <div>
+        <div className="panel-kicker">SYSTEM OBSERVABILITY</div>
+        <h2>Execution health</h2>
+        <p>Live health checks for FLOWGRID services and infrastructure.</p>
+      </div>
+      <button className="button-secondary" onClick={() => void refreshHealth()}>
+        <RefreshCw size={15} />Refresh health
+      </button>
+    </div>
+
+    {healthError && <div className="error-banner">{healthError}</div>}
+
+    <div className="health-grid">
+      <HealthCard
+        title="API service"
+        status={health === undefined ? 'Checking…' : health === null ? 'Unknown' : health.status === 'ok' ? 'Healthy' : 'Unhealthy'}
+        detail={health ? `${health.app} · ${health.environment}` : health === undefined ? 'Waiting for the health endpoint' : 'Health endpoint not responding'}
+        healthy={health ? health.status === 'ok' : null}
+      />
+      <HealthCard
+        title="PostgreSQL"
+        detail="Database readiness check"
+        {...dependencyState(readiness, 'postgres')}
+      />
+      <HealthCard
+        title="Redis"
+        detail="Redis connectivity check"
+        {...dependencyState(readiness, 'redis')}
+      />
+      <HealthCard
+        title="Dispatcher"
+        status="Not monitored"
+        detail="No dispatcher heartbeat or health endpoint is currently configured."
+        healthy={null}
+      />
+    </div>
+
+    <div className="panel-heading health-subheading">
+      <div>
+        <div className="panel-kicker">WORKER HEARTBEATS</div>
+        <h2>Worker fleet</h2>
+        <p>Worker availability based on the latest recorded heartbeat.</p>
+      </div>
+    </div>
+    <WorkerList workers={workers} expanded />
+  </section>
+)}
+{section === 'topology' && (
+  <section className="panel full-panel">
+    <div className="panel-heading">
+      <div>
+        <div className="panel-kicker">SYSTEM ARCHITECTURE</div>
+        <h2>Queue topology</h2>
+        <p>How a submitted workload travels through FLOWGRID.</p>
+      </div>
+    </div>
+
+    <div className="topology-flow">
+      <div className="topology-node">
+        <span>01</span>
+        <strong>Frontend</strong>
+        <small>React control plane</small>
+      </div>
+      <div className="topology-connector">↓</div>
+      <div className="topology-node">
+        <span>02</span>
+        <strong>FastAPI</strong>
+        <small>Task submission API</small>
+      </div>
+      <div className="topology-connector">↓</div>
+      <div className="topology-node">
+        <span>03</span>
+        <strong>PostgreSQL</strong>
+        <small>Persistent tasks and transactional outbox</small>
+      </div>
+      <div className="topology-connector">↓</div>
+      <div className="topology-node">
+        <span>04</span>
+        <strong>Dispatcher</strong>
+        <small>Publishes committed outbox events</small>
+        <em>Live health not monitored</em>
+      </div>
+      <div className="topology-connector">↓</div>
+      <div className="topology-node">
+        <span>05</span>
+        <strong>Redis Streams</strong>
+        <small>Distributed task queue</small>
+      </div>
+      <div className="topology-connector">↓</div>
+      <div className="topology-node">
+        <span>06</span>
+        <strong>Workers</strong>
+        <small>Consume and execute tasks</small>
+      </div>
+    </div>
+
+    <div className="topology-note">
+      <strong>Monitoring boundary</strong>
+      <p>API, PostgreSQL and Redis have live readiness checks. Workers expose heartbeat status. Dispatcher health is not currently instrumented, so its live state is not inferred from Redis availability.</p>
+    </div>
+  </section>
+)}
+<footer className="page-footer"><span><Command size={13} /> FLOWGRID <b>·</b> DISTRIBUTED TASK CONTROL PLANE</span><span>Metrics reflect persisted API data <b>·</b> Auto-refresh 5s</span></footer>
         </div>
       </main>
 
@@ -201,6 +386,25 @@ function App() {
 
 function MetricCard({ label, value, detail, icon, tone }: { label: string; value: number; detail: string; icon: ReactNode; tone: string }) {
   return <div className={`metric-card ${tone}`}><div className="metric-top"><span>{label}</span><div className="metric-icon">{icon}</div></div><div className="metric-value">{value.toLocaleString()}</div><div className="metric-detail">{detail}</div><div className="metric-accent" /></div>;
+}
+function HealthCard({ title, status, detail, healthy }: {
+  title: string;
+  status: string;
+  detail: string;
+  healthy: boolean | null;
+}) {
+  const tone = healthy === true ? 'healthy' : healthy === false ? 'unhealthy' : 'unknown';
+
+  return (
+    <div className={`health-card ${tone}`}>
+      <div className="health-card-top">
+        <span>{title}</span>
+        <span className="health-indicator" />
+      </div>
+      <strong>{status}</strong>
+      <p>{detail}</p>
+    </div>
+  );
 }
 
 function TaskTable({ tasks, onSelect, loading }: { tasks: Task[]; onSelect: (task: Task) => void; loading: boolean }) {

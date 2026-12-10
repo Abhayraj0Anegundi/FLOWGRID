@@ -254,3 +254,152 @@ h1 { color: #f0f4fb; font: 600 clamp(27px, 3vw, 35px) 'Space Grotesk', sans-seri
   .breadcrumbs { font-size: 10px; }.environment-tag { display: none; }.metric-grid { grid-template-columns: 1fr 1fr; }.metric-detail { font-size: 8px; }
   .updated-label { font-size: 9px; }.button-primary { padding: 0 9px; }.detail-grid { grid-template-columns: 1fr; gap: 10px; }.attempt-time { display: none; }
 }
+
+/* EXECUTION HEALTH */
+
+.error-banner {
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 120, 141, .2);
+  border-radius: 9px;
+  background: rgba(255, 120, 141, .055);
+  color: #ff9aa8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 22px 0 30px;
+}
+
+.health-card {
+  padding: 20px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.health-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.health-card-top > span:first-child {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.health-card strong {
+  display: block;
+  font-size: 19px;
+  color: var(--text);
+}
+
+.health-card p {
+  margin: 9px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.health-indicator {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.health-card.healthy .health-indicator {
+  background: #35c98b;
+  box-shadow: 0 0 10px #35c98b66;
+}
+
+.health-card.unhealthy .health-indicator {
+  background: #f16d75;
+}
+
+.health-card.unknown .health-indicator {
+  background: #929bad;
+}
+
+.health-subheading {
+  margin-top: 30px;
+}
+
+/* QUEUE TOPOLOGY */
+
+.topology-flow {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  max-width: 720px;
+  margin: 26px auto;
+}
+
+.topology-node {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 4px 12px;
+  padding: 17px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.topology-node > span {
+  grid-row: span 3;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.topology-node strong {
+  color: var(--text);
+}
+
+.topology-node small,
+.topology-node em {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.topology-node em {
+  font-style: normal;
+}
+
+.topology-connector {
+  text-align: center;
+  color: var(--muted);
+  font-size: 19px;
+}
+
+.topology-note {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 17px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.topology-note strong {
+  color: var(--text);
+}
+
+.topology-note p {
+  margin: 9px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+  .health-grid {
+    grid-template-columns: 1fr;
+  }
+}

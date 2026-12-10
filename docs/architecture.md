@@ -1,26 +1,114 @@
 # FLOWGRID architecture notes
 
-## Responsibilities
+How the current implementation behaves. For an overview and diagram, see the [README](../README.md#architecture); for what it does not handle, see [Limitations](../README.md#limitations).
 
-- **FastAPI:** validates task submission, writes task state and dispatch intent together, exposes read/control APIs.
-- **PostgreSQL:** authoritative source for tasks, execution attempts, workers and the outbox.
-- **Outbox dispatcher:** reads unpublished, available outbox rows and adds messages to a Redis Stream.
-- **Redis Streams:** transports task IDs to a consumer group.
-- **Worker:** atomically claims eligible tasks in PostgreSQL, executes an allowlisted handler and records an attempt/result.
-- **React dashboard:** reads persisted task/worker information from API endpoints and submits tasks.
+Timings below are the defaults used by Docker Compose: a 60-second lease, a 10-second heartbeat and a 3-second retry base.
 
-## Delivery semantics
+## Components
 
-The dispatcher executes `XADD` before committing `published_at`. A process failure between those operations can create duplicate stream entries. Worker claiming uses a conditional update from `PENDING`/`RETRYING` to `RUNNING`; only one transaction wins. Duplicate messages that cannot claim the task are acknowledged. This design aims for at-least-once message delivery with database-mediated duplicate claim protection, not exactly-once side effects.
+| Component | Responsibility | Code |
+|---|---|---|
+| React dashboard | Submits tasks and polls the API for tasks, workers and health | [`frontend/src/`](../frontend/src/) |
+| FastAPI | Validates requests, writes tasks, handles cancellation, serves reads | [`api/routes/`](../backend/app/api/routes/), [`services/tasks.py`](../backend/app/services/tasks.py) |
+| PostgreSQL | Authoritative store for tasks, attempts, workers and the outbox | [`models/`](../backend/app/models/) |
+| Dispatcher | Publishes due outbox records to a Redis Stream | [`queue/dispatcher.py`](../backend/app/queue/dispatcher.py) |
+| Redis Streams | Carries task IDs to the `flowgrid-workers` consumer group | |
+| Worker | Claims, executes and records tasks; runs lease recovery | [`workers/runner.py`](../backend/app/workers/runner.py) |
+| Task heartbeat | A thread inside the worker that renews the lease of the running task | [`workers/heartbeat.py`](../backend/app/workers/heartbeat.py) |
 
-A worker lease is written when a task is claimed. A recovery loop requeues expired running tasks when attempts remain. Redis pending entries are reclaimed via `XAUTOCLAIM`. The task handlers are local deterministic demonstrations; an external side-effecting handler would need a handler-specific idempotency key and explicit recovery design.
+## Execution flow
 
-## Retry model
+1. `POST /api/v1/tasks` inserts a `PENDING` task and an outbox record, and returns `202 Accepted`.
+2. The dispatcher publishes the record to the stream.
+3. A worker reads the message and claims the task in PostgreSQL.
+4. The worker runs the handler while the heartbeat renews the lease.
+5. The worker saves the outcome, stops the heartbeat and acknowledges the message.
 
-A failed attempt is recorded in `task_attempts`. If `attempts < max_attempts`, the task becomes `RETRYING` and a delayed outbox row is created. Delay grows exponentially from `RETRY_BASE_SECONDS`, capped at 60 seconds. Once the maximum is reached, the task becomes `FAILED`.
+## Transactional outbox
 
-## Concurrency
+The API commits the task row and its outbox record in one transaction, so a saved task always has a recorded intent to dispatch it. Retries use the same mechanism: the new outbox record is committed together with the `RETRYING` status.
 
-Run multiple worker processes/containers to process tasks independently. Database conditional updates protect task claims. The `workers` table is a heartbeat registry, not a consensus/leadership system. Worker online status is derived from the last heartbeat being within three configured heartbeat intervals.
+About once a second, the dispatcher selects up to 50 records that are unpublished and due (`available_at` has passed), locking them with `FOR UPDATE SKIP LOCKED`. For each, it calls `XADD` with the task ID and outbox ID, then sets `published_at`, and commits the batch. If `XADD` fails, the record stays unpublished, the error is stored on it, and a later pass tries again.
 
-Attempt history is append-oriented. The current task attempt is committed in the same PostgreSQL transaction as the transition to `RUNNING`. If lease recovery supersedes an in-flight attempt, it records that attempt as failed due to lease expiry. A still-running old process cannot overwrite a newer attempt's result; its record is marked `SUPERSEDED` only if lease recovery has not already finalised it.
+Because `XADD` happens before the commit, a crash between the two publishes the same record again. Delivery is therefore at-least-once.
+
+## Claiming a task
+
+Each worker reads one new message at a time from the consumer group. To claim the task it names, the worker runs:
+
+```sql
+SELECT ... FROM tasks
+WHERE id = :task_id AND status IN ('PENDING', 'RETRYING')
+FOR UPDATE SKIP LOCKED
+```
+
+- **Row returned:** in one transaction the task becomes `RUNNING`, its attempt count increases, a lease deadline is set and an attempt row is inserted.
+- **No row, because the task is running or finished:** the message is a duplicate or out of date, and is acknowledged.
+- **No row, but the task is `PENDING` or `RETRYING`:** another transaction holds the lock. The message is left unacknowledged so it can be redelivered.
+
+A `RETRYING` task has one more check, described under [Retry scheduling](#retry-scheduling).
+
+The row lock is released when the claim commits. No lock is held while the handler runs.
+
+## Heartbeats and leases
+
+While a handler runs, the heartbeat thread does the following every 10 seconds:
+
+1. Extends the lease with a conditional `UPDATE` that matches only if the task is still `RUNNING`, on the same attempt number, and that attempt is still `RUNNING` under this worker.
+2. Updates the worker's last-seen time.
+3. If the lease was extended, calls `XCLAIM` to reset the message's idle time, so other workers do not reclaim it.
+
+If the update matches nothing, the worker no longer owns the task and the heartbeat stops. A failed renewal, for example when the database is unreachable, is logged and tried again at the next interval.
+
+The dashboard shows a worker as online if it was seen within the last three heartbeat intervals (30 seconds). The `workers` table is only a registry; it plays no part in deciding who owns a task.
+
+## Retry scheduling
+
+When a handler raises and attempts remain, the worker marks the attempt `FAILED`, sets the task to `RETRYING` and inserts an outbox record due after `min(60, 3 × 2^(attempt − 1))` seconds: 3, 6, 12, then 24. The attempt limit, `max_attempts`, is set when a task is created: the API accepts 1 to 5 and defaults to 3. When no attempts remain, the task becomes `FAILED`.
+
+The dispatcher does not publish the record before it is due. That alone is not enough, because an older message for the same task can still arrive. So before claiming a `RETRYING` task, the worker checks, using the database clock, for an outbox record of that task whose due time is still in the future. If there is one, the task is not claimed:
+
+- A message other than that scheduled retry is out of date and is acknowledged.
+- The scheduled retry's own message, arriving early, is left unacknowledged and redelivered later.
+
+## Recovery after a worker disappears
+
+Two separate mechanisms are involved.
+
+**Messages.** Redis keeps a delivered message pending until it is acknowledged. Before reading new messages, each worker uses `XAUTOCLAIM` to take over up to 10 messages that have been idle for at least the lease duration. This covers a worker that died after reading a message but before claiming the task. A reclaimed message goes through the same claim rules as a new one.
+
+**Tasks.** A reclaimed message cannot restart a task that is still marked `RUNNING`; lease recovery does that. About every 30 seconds, when it is not busy with a task, each worker locks (`FOR UPDATE`) the `RUNNING` tasks whose lease has expired. For each, in one transaction:
+
+- the current attempt is marked `FAILED` with "Worker lease expired before task completion.";
+- the task becomes `RETRYING` with a delayed outbox record, or `FAILED` if no attempts remain.
+
+If a heartbeat and recovery reach the same task together, the row lock makes one wait. PostgreSQL then re-checks its condition against the committed row: a renewed lease is not recovered, and a recovered task is not renewed.
+
+## Saving an outcome, and stale workers
+
+When a handler returns or raises, the worker locks the task row, re-reads the task and its attempt, and decides:
+
+| State found | Effect |
+|---|---|
+| Task `RUNNING` on this attempt number | The outcome is saved: `COMPLETED`, or `RETRYING`/`FAILED` after an error |
+| Task `CANCELLED` | The outcome is discarded. The attempt is marked `CANCELLED`, unless lease recovery already marked it `FAILED` |
+| Anything else (the worker is stale) | The outcome is discarded. The attempt is marked `SUPERSEDED` only if it is still `RUNNING` |
+
+A stale worker therefore cannot overwrite the task or a newer attempt. This protects the database, not the outside world: whatever its handler did has still happened.
+
+## Cancellation
+
+`POST /api/v1/tasks/{task_id}/cancel` locks the task row and re-reads it. If the task is `PENDING`, `RETRYING` or `RUNNING`, then in the same transaction it:
+
+- marks the task `CANCELLED`, sets its completion time and clears the lease;
+- marks any `RUNNING` attempt `CANCELLED`.
+
+A finished task is returned unchanged.
+
+Claiming, saving an outcome, lease recovery and cancellation all lock the task row before changing it, so they happen one at a time:
+
+- If cancellation commits first, the worker sees `CANCELLED` and discards its outcome.
+- If the worker commits a final outcome first, cancellation returns the finished task.
+- If the worker commits a failure that schedules a retry first, cancellation then cancels the task, and the retry never runs.
+
+Cancellation changes only database state. It does not interrupt a running handler.
