@@ -1,10 +1,10 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.models import OutboxMessage, Task, TaskStatus
+from app.models import OutboxMessage, Task, TaskAttempt, TaskStatus
 from app.schemas.task import TaskCreate
 
 ALLOWED_TASK_TYPES = {"demo.echo", "demo.add", "demo.delay", "demo.fail", "demo.fail_once"}
@@ -45,19 +45,23 @@ def list_tasks(
 
 
 def cancel_task(session: Session, task_id: UUID) -> Task | None:
-    task = session.get(Task, task_id)
+    # Lock the row before reading it, so a worker cannot claim the task or save
+    # an outcome between our check and our write.
+    task = session.get(Task, task_id, with_for_update=True, populate_existing=True)
     if task is None:
         return None
-    if task.status in {TaskStatus.PENDING.value, TaskStatus.RETRYING.value}:
+    if task.status in {TaskStatus.PENDING.value, TaskStatus.RETRYING.value, TaskStatus.RUNNING.value}:
+        # A running task is not force-killed. The worker sees this state and discards its outcome.
+        now = datetime.now(timezone.utc)
         task.status = TaskStatus.CANCELLED.value
-        task.completed_at = datetime.now(timezone.utc)
+        task.completed_at = now
         task.lease_expires_at = None
-        session.commit()
-        session.refresh(task)
-    elif task.status == TaskStatus.RUNNING.value:
-        # A running task is not force-killed. Worker checks this state before persisting its result.
-        task.status = TaskStatus.CANCELLED.value
-        task.completed_at = datetime.now(timezone.utc)
-        session.commit()
-        session.refresh(task)
+        # Close any running attempt in the same transaction, in case its worker dies first.
+        session.execute(
+            update(TaskAttempt)
+            .where(TaskAttempt.task_id == task_id, TaskAttempt.status == "RUNNING")
+            .values(status=TaskStatus.CANCELLED.value, completed_at=now)
+        )
+    session.commit()  # also releases the lock when the task had already finished
+    session.refresh(task)
     return task

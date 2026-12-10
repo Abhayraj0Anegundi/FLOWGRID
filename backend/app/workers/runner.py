@@ -276,7 +276,9 @@ def process_message(
             attempt_number,
         )
 
-        session.refresh(task)
+        # Lock the task, then read the attempt, so a cancellation cannot slip in
+        # between this decision and the commit.
+        session.refresh(task, with_for_update=True)
         session.refresh(attempt)
 
         is_current_attempt = (
@@ -325,8 +327,10 @@ def process_message(
     except Exception as exc:
         session.rollback()
 
-        task = session.get(Task, task_id)
-        attempt = session.get(TaskAttempt, attempt.id)
+        # Same lock order as above. populate_existing is required: without it the
+        # session can return the copies it cached when the task was claimed.
+        task = session.get(Task, task_id, with_for_update=True, populate_existing=True)
+        attempt = session.get(TaskAttempt, attempt.id, populate_existing=True)
 
         now = datetime.now(timezone.utc)
 
