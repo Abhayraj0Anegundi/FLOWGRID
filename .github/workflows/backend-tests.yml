@@ -14,6 +14,23 @@ jobs:
   backend-tests:
     name: Backend tests (Python 3.12)
     runs-on: ubuntu-latest
+    services:
+      # Throwaway database for the PostgreSQL integration tests. These are
+      # CI-only credentials, not project secrets.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: flowgrid_test
+          POSTGRES_USER: flowgrid
+          POSTGRES_PASSWORD: ci_only_test_password
+        ports:
+          - 5432:5432
+        # Steps do not start until this health check passes.
+        options: >-
+          --health-cmd "pg_isready -U flowgrid -d flowgrid_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -36,4 +53,12 @@ jobs:
           python -m pip install pytest
 
       - name: Run backend test suite
-        run: python -m pytest -q
+        env:
+          TEST_POSTGRES_URL: postgresql+psycopg://flowgrid:ci_only_test_password@localhost:5432/flowgrid_test
+        run: |
+          # Without this variable the PostgreSQL tests are skipped and the job still passes.
+          if [ -z "${TEST_POSTGRES_URL:-}" ]; then
+            echo "::error::TEST_POSTGRES_URL is not set; PostgreSQL integration tests would be skipped."
+            exit 1
+          fi
+          python -m pytest -q
