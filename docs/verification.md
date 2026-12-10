@@ -2,7 +2,7 @@
 
 What has been checked, in which environment, and what has not. Current results come first; older results are kept under [Historical record](#historical-record).
 
-All current results are from **10 December 2026**, on branch `feature/heartbeat-dashboard-checkpoint`. The local test results were recorded at commit `1221b93`; the latest GitHub Actions run and the browser check were at `501f12c`. Backend code is identical in the two commits, but the frontend changed in `501f12c`.
+All current results are from **10 December 2026**. The latest GitHub Actions run was on `main`, at the merge commit `28539e7`. The other results were recorded on branch `feature/heartbeat-dashboard-checkpoint`: the local test results at commit `1221b93`, and the pull request CI run and the browser check at `501f12c`. Backend code is identical in those two commits, but the frontend changed in `501f12c`.
 
 - [GitHub Actions](#github-actions)
 - [Local unit tests](#local-unit-tests)
@@ -12,7 +12,9 @@ All current results are from **10 December 2026**, on branch `feature/heartbeat-
 
 ## GitHub Actions
 
-**Latest run [48583575291](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48583575291): success.**
+**Latest run, push to `main`: [48632710124](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48632710124): success.** FLOWGRID Backend CI ran on 10 December 2026 at commit `28539e73b54c311f7a6cbbc25bd79454c7fcc828`, the squash merge of pull request #1. Its job, Backend tests (Python 3.12), had 72 passed, 0 failed and 1 warning. This is backend CI only: it ran no frontend tests, browser tests or tests against a real Redis.
+
+**Earlier pull request run [48583575291](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48583575291): success.**
 
 | Item | Value |
 |---|---|
@@ -96,7 +98,6 @@ Offline mode cuts the browser's connection only. A real PostgreSQL or Redis outa
 - Building all the images from the current commit and starting the whole stack with `docker compose up --build`. (Only the frontend image has been rebuilt.)
 - Several workers running at once in a deployed stack.
 - Killing a worker container and watching the task recover end to end, with a real Redis. (The PostgreSQL tests cover the database side, including killing a worker process during a cancellation.)
-- A CI run of the current workflow triggered by a push.
 - Clicking through the rest of the dashboard in a browser. Only the execution health page was checked.
 - The frontend development server (`npm run dev`).
 - The Windows launcher scripts, end to end.

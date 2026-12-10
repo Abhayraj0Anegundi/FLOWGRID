@@ -10,7 +10,7 @@ It is a local-development project, **not a production-ready service**. See [Limi
 
 - **Design:** PostgreSQL holds all task state; Redis Streams only carries task IDs; a transactional outbox connects the two. See [Architecture](#architecture).
 - **Reliability work:** three concurrency and recovery bugs found, reproduced with tests and fixed. See [Reliability and failure handling](#reliability-and-failure-handling).
-- **Evidence:** 72 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, [passing in GitHub Actions](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887). See [Testing and verification](#testing-and-verification).
+- **Evidence:** 72 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, [passing in GitHub Actions](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48632710124). See [Testing and verification](#testing-and-verification).
 
 ## Contents
 
@@ -229,9 +229,26 @@ More detail: [docs/api.md](docs/api.md).
 2. sets `TEST_POSTGRES_URL`, which enables the PostgreSQL integration tests, and fails if it is missing;
 3. runs the complete backend suite: 40 tests on SQLite and 32 on PostgreSQL.
 
-**Latest recorded run:** [72 passed, 0 failed, 0 skipped, 1 warning](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48583575291) on 10 December 2026, at commit `501f12c`, triggered by [pull request #1](https://github.com/Abhayraj0Anegundi/FLOWGRID/pull/1). An [earlier manual run](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887) at commit `ee4f88c` also passed all 72 tests.
+#### Current CI Evidence
 
-CI uses a fake Redis and does not build the frontend.
+| Item | Value |
+|---|---|
+| Workflow | FLOWGRID Backend CI |
+| Trigger | Push to `main` |
+| Run | [48632710124](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48632710124), 10 December 2026 |
+| Commit | `28539e73b54c311f7a6cbbc25bd79454c7fcc828` |
+| Result | Successful |
+| Job | Backend tests (Python 3.12) |
+| Tests | 72 passed, 0 failed, 1 warning |
+
+This is backend CI only: it ran no frontend tests, browser tests or tests against a real Redis. CI uses a fake Redis and does not build the frontend.
+
+#### Historical CI Evidence
+
+| Run | Trigger | Commit | Date | Result |
+|---|---|---|---|---|
+| [48583575291](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48583575291) | [Pull request #1](https://github.com/Abhayraj0Anegundi/FLOWGRID/pull/1) | `501f12c` | 10 December 2026 | 72 passed, 0 failed, 0 skipped, 1 warning |
+| [48569345887](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887) | Manual | `ee4f88c` | 10 December 2026 | All 72 tests passed |
 
 ### Local results
 
