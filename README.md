@@ -1,5 +1,7 @@
 # FLOWGRID
 
+[![CI](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/workflows/backend-tests.yml/badge.svg?branch=main)](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/workflows/backend-tests.yml)
+
 **A distributed task execution platform built on FastAPI, PostgreSQL, Redis Streams and independent Python workers, with a React dashboard.**
 
 You submit a task over HTTP, and one of several worker processes runs it in the background. The hard part is everything that can go wrong in between: a service crashes between saving a task and queueing it, a message is delivered twice, a worker dies halfway through, or a user cancels a task at the instant it finishes. FLOWGRID is a study of how to keep task state correct through those cases.
@@ -10,7 +12,14 @@ It is a local-development project, **not a production-ready service**. See [Limi
 
 - **Design:** PostgreSQL holds all task state; Redis Streams only carries task IDs; a transactional outbox connects the two. See [Architecture](#architecture).
 - **Reliability work:** three concurrency and recovery bugs found, reproduced with tests and fixed. See [Reliability and failure handling](#reliability-and-failure-handling).
-- **Evidence:** 72 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, [passing in GitHub Actions](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48632710124). See [Testing and verification](#testing-and-verification).
+- **Evidence:** 82 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
+- **Try it:** `docker compose up --build -d`, then open <http://localhost:8081>. A guided walkthrough is in [docs/demo.md](docs/demo.md).
+
+![FLOWGRID dashboard showing task counts, recent tasks and two online workers](docs/images/dashboard-overview.png)
+
+| A retried task and its attempt history | Dependency and worker health |
+|---|---|
+| ![Task inspector showing a failed first attempt followed by a successful retry](docs/images/task-retry.png) | ![Execution health page with API, PostgreSQL and Redis healthy](docs/images/execution-health.png) |
 
 ## Contents
 
@@ -35,7 +44,7 @@ It is a local-development project, **not a production-ready service**. See [Limi
 | Queue | A Redis Stream read through a consumer group |
 | Independent workers | Any number of worker processes, each claiming tasks with a row lock |
 | Attempt history | Every execution is recorded with its worker, outcome, error and timestamps |
-| Retries | Exponential backoff (3s, 6s, 12s, ... capped at 60s), up to 5 attempts |
+| Retries | Exponential backoff (3s, 6s, 12s, ... capped at 60s); 3 attempts by default, at most 5 |
 | Heartbeats and leases | A running task holds a 60-second lease that its worker renews every 10 seconds |
 | Crash recovery | Tasks with expired leases are rescheduled, or failed if no attempts remain |
 | Cancellation | Safe against a worker claiming or finishing the task at the same moment |
@@ -167,7 +176,7 @@ Compose starts seven services: `postgres`, `redis`, `migrate` (applies database 
 | Liveness | <http://localhost:8000/health> |
 | Readiness (PostgreSQL and Redis) | <http://localhost:8000/ready> |
 
-PostgreSQL and Redis are deliberately not exposed to the host; only the other containers can reach them.
+The dashboard and API listen on `127.0.0.1` only, so other machines cannot reach them. PostgreSQL and Redis are not exposed to the host at all.
 
 **One-click alternative:** double-click `Start-FLOWGRID.bat`. It starts Docker Desktop if needed, creates `.env` if missing, builds and starts the stack, submits a demo task and opens the dashboard.
 
@@ -223,51 +232,30 @@ More detail: [docs/api.md](docs/api.md).
 
 ### Continuous integration
 
-[GitHub Actions](.github/workflows/backend-tests.yml) runs the backend tests on pushes and pull requests to `main` or `master`, and on manual dispatch. The workflow:
+[GitHub Actions](.github/workflows/backend-tests.yml) runs on pushes and pull requests to `main` or `master`, and on manual dispatch. It has two jobs:
 
-1. starts a disposable PostgreSQL 16 service and waits until it is healthy;
-2. sets `TEST_POSTGRES_URL`, which enables the PostgreSQL integration tests, and fails if it is missing;
-3. runs the complete backend suite: 40 tests on SQLite and 32 on PostgreSQL.
+- **Backend tests:** starts a disposable PostgreSQL 16 service, then runs the complete suite (50 tests on SQLite or fakes, 32 on PostgreSQL). It fails if the PostgreSQL tests would be skipped.
+- **Frontend:** installs from the lockfile, type-checks and builds the dashboard.
 
-#### Current CI Evidence
+Current status is on the [Actions page](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/workflows/backend-tests.yml). CI uses a fake Redis and runs no browser tests.
 
-| Item | Value |
+### Verified end to end
+
+Run by hand on 11 December 2026 against the full Docker Compose stack, with real PostgreSQL and Redis:
+
+| Check | Result |
 |---|---|
-| Workflow | FLOWGRID Backend CI |
-| Trigger | Push to `main` |
-| Run | [48632710124](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48632710124), 10 December 2026 |
-| Commit | `28539e73b54c311f7a6cbbc25bd79454c7fcc828` |
-| Result | Successful |
-| Job | Backend tests (Python 3.12) |
-| Tests | 72 passed, 0 failed, 1 warning |
+| Backend tests, including PostgreSQL | 82 passed, 1 third-party deprecation warning |
+| Clean build, migrations and startup from empty volumes | passed |
+| Smoke test: success, retry, terminal failure | 3 of 3 passed |
+| Cancelling a running task and a task waiting to retry | passed |
+| Worker killed mid-task | recovered and completed on attempt 2, about 80 seconds later |
+| 12 tasks across 3 workers | all completed, each in exactly one attempt |
+| Redis, PostgreSQL or dispatcher stopped, then restarted | tasks completed after recovery |
+| Heartbeat and lease renewal | passed |
+| Dashboard in a headless browser, including offline behaviour | 23 of 23 checks passed |
 
-This is backend CI only: it ran no frontend tests, browser tests or tests against a real Redis. CI uses a fake Redis and does not build the frontend.
-
-#### Historical CI Evidence
-
-| Run | Trigger | Commit | Date | Result |
-|---|---|---|---|---|
-| [48583575291](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48583575291) | [Pull request #1](https://github.com/Abhayraj0Anegundi/FLOWGRID/pull/1) | `501f12c` | 10 December 2026 | 72 passed, 0 failed, 0 skipped, 1 warning |
-| [48569345887](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887) | Manual | `ee4f88c` | 10 December 2026 | All 72 tests passed |
-
-### Local results
-
-Run on 10 December 2026, at commit `1221b93`:
-
-| Check | Environment | Result |
-|---|---|---|
-| Unit and API tests | SQLite in memory, fake Redis | 40 passed |
-| Cancellation integration tests | Real PostgreSQL 16, fake Redis | 11 passed |
-| Lease recovery integration tests | Real PostgreSQL 16, fake Redis | 21 passed |
-| Smoke test (success, retry, terminal failure) | Real API, dispatcher, worker, PostgreSQL and Redis | 3 of 3 passed (run manually) |
-| Heartbeat and lease renewal check | Real PostgreSQL and Redis | passed (run manually) |
-| Frontend type check and production build | Node 22 | passed |
-
-SQLite ignores row locks, so concurrency behaviour is tested only on PostgreSQL. To test a race, a test pauses one transaction just before it commits and waits until PostgreSQL reports the other as blocked, so the result does not depend on timing.
-
-No automated test uses a real Redis, and there are no frontend tests.
-
-Full record: [docs/verification.md](docs/verification.md).
+No automated test in the repository uses a real Redis or drives the dashboard. Full record, including what has not been verified: [docs/verification.md](docs/verification.md).
 
 ### Run the tests
 
@@ -320,14 +308,13 @@ python flowgrid_smoke_test.py
 
 - The dispatcher has no heartbeat or health check. If it stops, newly submitted tasks remain `PENDING` and tasks awaiting a scheduled retry remain `RETRYING`. The dashboard does not identify the dispatcher as the cause.
 - If Redis loses a message after it has been published, nothing publishes it again, and the task stays `PENDING` or `RETRYING`. Lease recovery only looks at `RUNNING` tasks.
-- A database error while the worker loop is registering the worker or running recovery ends the worker process; Compose restarts it.
-- Several workers recovering several expired tasks at once could deadlock, since rows are locked in no fixed order. This is from reading the code and has not been reproduced.
+- No database query timeouts. A PostgreSQL server that is stopped is handled, but one that accepts connections and stops responding could block requests and workers.
 - Lease expiry and retry times are set from each process's clock, so significant clock differences between machines would affect them.
 - Outbox records, Redis Stream entries and old worker rows are never cleaned up.
 
 **Security and deployment**
 
-- No authentication, authorization, rate limiting or tenant isolation, and Compose publishes ports 8000 and 8081 on all network interfaces. **Do not run it on a network you do not trust.**
+- No authentication, authorization, rate limiting or tenant isolation. Compose therefore publishes the API and dashboard on `127.0.0.1` only. **Do not expose them to a network you do not trust.**
 - The database password in `.env.example` and `docker-compose.yml` is for local development only.
 - No TLS, backups, metrics export or high availability. No load testing has been done.
 
@@ -335,8 +322,9 @@ python flowgrid_smoke_test.py
 
 - Fixes do not repair records written before them.
 - The dashboard shows only the 40 most recent tasks.
-- `demo.delay` is capped at 10 seconds, well under the 60-second lease, so crash recovery is hard to demonstrate by hand.
-- The frontend has no lockfile, so builds may pick up newer dependency versions.
+- `demo.delay` is capped at 10 seconds, well under the 60-second lease, so the demo tasks cannot show a lease being renewed.
+- The frontend has no automated tests.
+- Python dependencies are given as version ranges, not locked.
 
 ## Project structure
 

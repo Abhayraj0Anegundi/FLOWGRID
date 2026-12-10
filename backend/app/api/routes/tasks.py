@@ -23,7 +23,7 @@ def submit_task(data: TaskCreate, session: Session = Depends(get_db)) -> Task:
 @router.get("", response_model=TaskList)
 def get_tasks(
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000_000),
     task_status: str | None = Query(default=None, alias="status"),
     task_type: str | None = Query(default=None),
     session: Session = Depends(get_db),

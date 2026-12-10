@@ -87,7 +87,7 @@ try {
     } while ((Get-Date) -lt $deadline)
 
     if (-not $ready) {
-        Write-Host '`nService status:' -ForegroundColor Yellow
+        Write-Host "`nService status:" -ForegroundColor Yellow
         docker compose ps
         throw 'FLOWGRID did not become ready within five minutes. The service logs are shown below.'
     }

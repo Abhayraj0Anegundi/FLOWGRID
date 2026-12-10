@@ -68,6 +68,5 @@ echo.
 echo Diagnostic report saved to:
 echo %REPORT%
 echo.
-echo Please upload FLOWGRID-frontend-diagnostics.txt from your Desktop here.
 pause
 endlocal

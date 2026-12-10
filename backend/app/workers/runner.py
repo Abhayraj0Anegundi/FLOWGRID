@@ -94,6 +94,8 @@ def recover_expired_tasks(session: Session) -> int:
                 Task.lease_expires_at.is_not(None),
                 Task.lease_expires_at < now,
             )
+            # A fixed lock order, so two workers recovering at once cannot deadlock.
+            .order_by(Task.id)
             .with_for_update()
         )
     )
@@ -485,17 +487,19 @@ def run_forever() -> None:
 
     try:
         while True:
-            with factory() as session:
-                register_worker(session, worker_id)
-
-                if (
-                    time.monotonic() - last_recovery
-                    >= settings.worker_lease_seconds / 2
-                ):
-                    recover_expired_tasks(session)
-                    last_recovery = time.monotonic()
-
             try:
+                # Inside the try, so a database outage is retried like a Redis
+                # one instead of ending the process.
+                with factory() as session:
+                    register_worker(session, worker_id)
+
+                    if (
+                        time.monotonic() - last_recovery
+                        >= settings.worker_lease_seconds / 2
+                    ):
+                        recover_expired_tasks(session)
+                        last_recovery = time.monotonic()
+
                 reclaimed = claim_abandoned_messages(
                     redis_client,
                     worker_id,
@@ -540,14 +544,18 @@ def run_forever() -> None:
         logger.info("Worker shutting down")
 
     finally:
-        with factory() as session:
-            worker = session.get(Worker, worker_id)
+        try:
+            with factory() as session:
+                worker = session.get(Worker, worker_id)
 
-            if worker:
-                worker.status = "OFFLINE"
-                worker.current_task_id = None
-                worker.last_heartbeat_at = datetime.now(timezone.utc)
-                session.commit()
+                if worker:
+                    worker.status = "OFFLINE"
+                    worker.current_task_id = None
+                    worker.last_heartbeat_at = datetime.now(timezone.utc)
+                    session.commit()
+        except Exception:
+            # The heartbeat goes stale, so the worker still shows as offline.
+            logger.exception("Could not mark worker %s offline", worker_id)
 
 
 if __name__ == "__main__":

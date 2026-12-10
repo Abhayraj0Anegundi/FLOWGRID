@@ -12,4 +12,12 @@ def get_redis() -> "Redis":
     # Lazy import keeps API/unit-test imports independent of Redis availability.
     from redis import Redis
 
-    return Redis.from_url(get_settings().redis_url, decode_responses=True, health_check_interval=30)
+    # Without timeouts, an unresponsive Redis blocks callers indefinitely.
+    # socket_timeout must stay longer than the worker's 5-second XREADGROUP block.
+    return Redis.from_url(
+        get_settings().redis_url,
+        decode_responses=True,
+        health_check_interval=30,
+        socket_connect_timeout=3,
+        socket_timeout=10,
+    )

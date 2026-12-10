@@ -77,12 +77,18 @@ Two separate mechanisms are involved.
 
 **Messages.** Redis keeps a delivered message pending until it is acknowledged. Before reading new messages, each worker uses `XAUTOCLAIM` to take over up to 10 messages that have been idle for at least the lease duration. This covers a worker that died after reading a message but before claiming the task. A reclaimed message goes through the same claim rules as a new one.
 
-**Tasks.** A reclaimed message cannot restart a task that is still marked `RUNNING`; lease recovery does that. About every 30 seconds, when it is not busy with a task, each worker locks (`FOR UPDATE`) the `RUNNING` tasks whose lease has expired. For each, in one transaction:
+**Tasks.** A reclaimed message cannot restart a task that is still marked `RUNNING`; lease recovery does that. About every 30 seconds, when it is not busy with a task, each worker locks (`FOR UPDATE`, in task ID order so that two workers cannot deadlock) the `RUNNING` tasks whose lease has expired. For each, in one transaction:
 
 - the current attempt is marked `FAILED` with "Worker lease expired before task completion.";
 - the task becomes `RETRYING` with a delayed outbox record, or `FAILED` if no attempts remain.
 
 If a heartbeat and recovery reach the same task together, the row lock makes one wait. PostgreSQL then re-checks its condition against the committed row: a renewed lease is not recovered, and a recovered task is not renewed.
+
+## Infrastructure outages
+
+- **PostgreSQL unavailable.** The API stays up, `/ready` returns 503, and workers and the dispatcher log the error and retry.
+- **Redis unavailable or unresponsive.** Redis calls time out (3 seconds to connect, 10 to respond). Tasks are still accepted and wait in the outbox until the dispatcher can publish them.
+- **API container recreated.** The dashboard's Nginx proxy looks the API up again, so it follows the new address.
 
 ## Saving an outcome, and stale workers
 

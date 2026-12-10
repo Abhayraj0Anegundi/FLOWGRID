@@ -6,13 +6,14 @@ Uses only Python's standard library. Does not delete data or modify existing tas
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 
-BASE_URL = "http://localhost:8000"
+BASE_URL = os.environ.get("FLOWGRID_URL", "http://localhost:8000")
 POLL_INTERVAL_SECONDS = 1
 TASK_TIMEOUT_SECONDS = 90
 

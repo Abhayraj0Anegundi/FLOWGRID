@@ -146,14 +146,14 @@ h1 { color: #f0f4fb; font: 600 clamp(27px, 3vw, 35px) 'Space Grotesk', sans-seri
 .worker-row { min-width: 0; display: flex; align-items: center; gap: 9px; padding: 12px 0; border-bottom: 1px solid rgba(149,171,208,.075); }
 .worker-row:last-child { border-bottom: 0; }
 .worker-avatar { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border: 1px solid rgba(78,213,160,.14); border-radius: 8px; color: #63d8a8; background: rgba(78,213,160,.06); }
-.worker-avatar.offline { color: #8e9aaf; border-color: var(--border); background: rgba(255,255,255,.03); }
+.worker-avatar.offline, .worker-avatar.unknown { color: #8e9aaf; border-color: var(--border); background: rgba(255,255,255,.03); }
 .worker-info { flex: 1; min-width: 0; }
 .worker-info strong, .worker-info span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .worker-info strong { color: #c7d4e7; font: 10px 'DM Mono', monospace; }
 .worker-info span { margin-top: 4px; color: #74839b; font-size: 9px; }
 .worker-state { display: inline-flex; align-items: center; gap: 5px; font: 8px 'DM Mono', monospace; color: #5fd3a0; }
 .worker-state i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.worker-state.offline { color: #8793a7; }
+.worker-state.offline, .worker-state.unknown { color: #8793a7; }
 .worker-current { display: none; }
 .worker-empty { min-height: 180px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 7px; text-align: center; color: #75839b; }
 .worker-empty strong { color: #cbd6e7; font-size: 11px; }
@@ -167,7 +167,12 @@ h1 { color: #f0f4fb; font: 600 clamp(27px, 3vw, 35px) 'Space Grotesk', sans-seri
 .distribution-total span { color: #71819a; font-size: 9px; }
 .distribution-bar { display: flex; height: 7px; gap: 3px; overflow: hidden; border-radius: 10px; background: #1a2435; }
 .distribution-bar i { min-width: 0; border-radius: 3px; transition: width .3s ease; }
-.green { background: #4ed5a0; }.blue { background: #68a8ff; }.violet { background: #a88cff; }.amber { background: #e4bb70; }.red { background: #ff788d; }
+.distribution-bar .green, .legend-dot.green { background: #4ed5a0; }
+.distribution-bar .blue, .legend-dot.blue { background: #68a8ff; }
+.distribution-bar .violet, .legend-dot.violet { background: #a88cff; }
+.distribution-bar .amber, .legend-dot.amber { background: #e4bb70; }
+.distribution-bar .red, .legend-dot.red { background: #ff788d; }
+.distribution-bar .grey, .legend-dot.grey { background: #98a4b7; }
 .distribution-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 13px; margin-top: 17px; }
 .distribution-legend div { display: flex; align-items: center; gap: 6px; color: #8190a8; font-size: 9px; }
 .distribution-legend strong { margin-left: auto; color: #d6e0ee; font: 10px 'DM Mono', monospace; }
@@ -227,8 +232,9 @@ h1 { color: #f0f4fb; font: 600 clamp(27px, 3vw, 35px) 'Space Grotesk', sans-seri
 .error-block { border-color: rgba(255,120,141,.16); }.error-block .json-title { color: #ff8d9c; }.error-block p { margin-top: 8px; color: #e6a4ae; font-size: 10px; line-height: 1.5; }
 .attempt-section { margin-top: 18px; }
 .attempt-heading { display: flex; justify-content: space-between; margin-bottom: 8px; color: #cbd8e9; font-size: 10px; }.attempt-heading span { color: #6f8099; font: 9px 'DM Mono', monospace; }
-.attempt-row { display: flex; align-items: center; gap: 9px; padding: 9px 0; border-top: 1px solid rgba(149,171,208,.08); }
+.attempt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 9px 0; border-top: 1px solid rgba(149,171,208,.08); }
 .attempt-number { color: #82a3cb; font: 10px 'DM Mono', monospace; }.attempt-worker { flex: 1; color: #9aaac1; font: 9px 'DM Mono', monospace; }.attempt-time { color: #71819a; font-size: 9px; }
+.attempt-error { flex-basis: 100%; color: #e6a4ae; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
 .attempt-empty { padding: 13px; color: #71819a; border: 1px dashed rgba(149,171,208,.12); border-radius: 7px; text-align: center; font-size: 9px; }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

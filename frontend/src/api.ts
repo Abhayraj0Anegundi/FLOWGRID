@@ -36,7 +36,7 @@ export interface Stats {
 
 export interface Worker {
   worker_id: string;
-  status: 'ONLINE' | 'OFFLINE';
+  status: 'ONLINE' | 'OFFLINE' | 'UNKNOWN'; // UNKNOWN is set by the dashboard when it cannot reach the API
   current_task_id: string | null;
   hostname: string;
   processed_tasks: number;
