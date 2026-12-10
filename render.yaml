@@ -1,0 +1,72 @@
+# FLOWGRID on Render's free plan: $0 per month.
+#
+# Render has no free background workers, so the API, the dispatcher and two
+# workers run as separate processes inside one web service. For one service per
+# process (paid), use render.paid.yaml. See docs/deployment.md.
+
+databases:
+  - name: flowgrid-demo-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    databaseName: flowgrid
+    user: flowgrid
+    ipAllowList: [] # private network only
+
+services:
+  - type: keyvalue
+    name: flowgrid-demo-redis
+    plan: free
+    region: singapore
+    # A queue must never silently drop entries to save memory.
+    maxmemoryPolicy: noeviction
+    ipAllowList: [] # private network only
+
+  - type: web
+    name: flowgrid-demo-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    dockerCommand: python -m app.all_in_one
+    healthCheckPath: /health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: flowgrid-demo-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: flowgrid-demo-redis
+          property: connectionString
+      - key: ENVIRONMENT
+        value: production
+      - key: PORT
+        value: "8000"
+      - key: WORKER_COUNT
+        value: "2"
+      - key: CORS_ORIGINS
+        value: https://flowgrid-demo.onrender.com
+      - key: SUBMIT_LIMIT_PER_MINUTE
+        value: "60"
+
+  - type: web
+    name: flowgrid-demo
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Public: this address is built into the JavaScript the browser downloads.
+      - key: VITE_API_BASE_URL
+        value: https://flowgrid-demo-api.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.api.rate_limit import limit_submissions
 from app.db.session import get_db
 from app.models import Task
 from app.schemas.task import TaskCreate, TaskList, TaskRead
@@ -11,7 +12,12 @@ from app.services.tasks import ALLOWED_TASK_TYPES, cancel_task, create_task, lis
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
 
 
-@router.post("", response_model=TaskRead, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "",
+    response_model=TaskRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(limit_submissions)],
+)
 def submit_task(data: TaskCreate, session: Session = Depends(get_db)) -> Task:
     try:
         return create_task(session, data)
