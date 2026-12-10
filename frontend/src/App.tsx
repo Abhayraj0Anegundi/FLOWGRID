@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Activity, ArrowRight, Check, CheckCircle2, ChevronRight, CircleAlert, Clock3, Cpu, Database,
-  FileJson2, Filter, GitBranch, Globe, LayoutDashboard, Layers3, ListTodo, LoaderCircle, Plus,
-  Radio, RefreshCw, Search, Send, Server, X, Zap,
+  Activity, ArrowRight, Calculator, Check, CheckCircle2, CircleAlert, Clock3, Cpu, Database,
+  FileJson2, GitBranch, Globe, LayoutDashboard, Layers3, ListTodo, LoaderCircle, MessageSquare, Plus,
+  Radio, RefreshCw, RotateCcw, Search, Send, Server, Timer, X, XOctagon, Zap,
 } from 'lucide-react';
 import { api, type Attempt, type HealthResponse, type ReadinessResult, type Stats, type Task, type Worker } from './api';
 import {
-  DetailItem, Distribution, HealthCard, Logo, MetricCard, MetricSkeletons, PanelHeading, StatusPill,
+  DetailItem, HealthCard, Logo, MetricCard, MetricSkeletons, PanelHeading, StatusPill,
   TaskTable, WorkerGrid, WorkerList, ago, duration, shortId,
 } from './components';
+import { ExecutionCore, HistoryStrip, StatusLegend } from './visuals';
 
 type Section = 'overview' | 'tasks' | 'workers' | 'health' | 'topology';
 
@@ -18,28 +19,38 @@ const HEALTH_TIMEOUT_MS = 4000;
 
 const pages: Record<Section, { title: string; description: string }> = {
   overview: { title: 'Overview', description: 'Live view of tasks and workers' },
-  tasks: { title: 'Tasks', description: 'Inspect, filter and control submitted work' },
-  workers: { title: 'Workers', description: 'Processes consuming the Redis stream' },
-  health: { title: 'Execution health', description: 'API and infrastructure dependency checks' },
-  topology: { title: 'Queue topology', description: 'How a task moves through FLOWGRID' },
+  tasks: { title: 'Tasks', description: 'Every submitted task, its state and its full attempt history.' },
+  workers: { title: 'Workers', description: 'Independent processes sharing one Redis consumer group.' },
+  health: { title: 'Execution health', description: 'Live checks on the API and its dependencies, plus worker heartbeats.' },
+  topology: { title: 'Queue topology', description: 'How one task travels from your browser to a worker and back.' },
 };
 
 const taskTypes = [
-  { id: 'demo.echo', summary: 'Returns your payload', example: '{\n  "message": "Hello from FLOWGRID"\n}' },
-  { id: 'demo.add', summary: 'Adds numbers a and b', example: '{\n  "a": 24,\n  "b": 18\n}' },
-  { id: 'demo.delay', summary: 'Waits up to 10 seconds', example: '{\n  "seconds": 8\n}' },
-  { id: 'demo.fail_once', summary: 'Fails once, then succeeds', example: '{}' },
-  { id: 'demo.fail', summary: 'Always fails', example: '{}' },
+  { id: 'demo.echo', summary: 'Returns your payload', icon: MessageSquare, example: '{\n  "message": "Hello from FLOWGRID"\n}' },
+  { id: 'demo.add', summary: 'Adds numbers a and b', icon: Calculator, example: '{\n  "a": 24,\n  "b": 18\n}' },
+  { id: 'demo.delay', summary: 'Waits up to 10 seconds', icon: Timer, example: '{\n  "seconds": 8\n}' },
+  { id: 'demo.fail_once', summary: 'Fails once, then succeeds', icon: RotateCcw, example: '{}' },
+  { id: 'demo.fail', summary: 'Always fails', icon: XOctagon, example: '{}' },
 ];
 
 const topology = [
-  { name: 'Dashboard', role: 'Submits tasks over HTTP', icon: Globe, watch: '' },
-  { name: 'FastAPI', role: 'Validates and saves the task', icon: Server, watch: 'Health check' },
-  { name: 'PostgreSQL', role: 'Stores the task and its outbox record in one transaction', icon: Database, watch: 'Readiness check' },
+  { name: 'Dashboard', role: 'Submits a task over HTTP', icon: Globe, watch: '' },
+  { name: 'FastAPI', role: 'Validates the request', icon: Server, watch: 'Health check' },
+  { name: 'PostgreSQL · Outbox', role: 'Saves task and outbox record in one transaction', icon: Database, watch: 'Readiness check' },
   { name: 'Dispatcher', role: 'Publishes committed outbox records', icon: Send, watch: 'Not monitored' },
   { name: 'Redis Streams', role: 'Delivers task IDs to the consumer group', icon: Radio, watch: 'Readiness check' },
-  { name: 'Workers', role: 'Claim, execute and record each task', icon: Cpu, watch: 'Heartbeats' },
+  { name: 'Workers', role: 'Claim, execute and record the task', icon: Cpu, watch: 'Heartbeats' },
 ];
+
+const statusFilters = [
+  { value: '', label: 'All', key: 'total_tasks' },
+  { value: 'PENDING', label: 'Queued', key: 'pending_tasks' },
+  { value: 'RUNNING', label: 'Running', key: 'running_tasks' },
+  { value: 'RETRYING', label: 'Retrying', key: 'retrying_tasks' },
+  { value: 'COMPLETED', label: 'Completed', key: 'completed_tasks' },
+  { value: 'FAILED', label: 'Failed', key: 'failed_tasks' },
+  { value: 'CANCELLED', label: 'Cancelled', key: 'cancelled_tasks' },
+] as const;
 
 // undefined means no check has finished yet; null means the last check failed.
 function dependencyState(readiness: ReadinessResult | null | undefined, name: 'postgres' | 'redis') {
@@ -58,6 +69,8 @@ function payloadProblem(text: string): string | null {
     return err instanceof Error ? err.message : 'Invalid JSON payload.';
   }
 }
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 function App() {
   const [section, setSection] = useState<Section>('overview');
@@ -84,6 +97,7 @@ function App() {
   const [attempts, setAttempts] = useState<Attempt[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionError, setActionError] = useState('');
+  const gutter = useRef<HTMLPreElement>(null);
 
   const refresh = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -189,6 +203,8 @@ function App() {
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, []);
 
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [section]);
+
   // While the API is unreachable the last known statuses may be wrong, so show them as unknown.
   const sortedWorkers = useMemo(() => [...workers]
     .sort((a, b) => Number(b.status === 'ONLINE') - Number(a.status === 'ONLINE') || b.last_heartbeat_at.localeCompare(a.last_heartbeat_at))
@@ -249,8 +265,10 @@ function App() {
   const onlineWorkers = sortedWorkers.filter(w => w.status === 'ONLINE').length;
   const busyWorkers = sortedWorkers.filter(w => w.status === 'ONLINE' && w.current_task_id).length;
   const processedTotal = workers.reduce((sum, w) => sum + w.processed_tasks, 0);
+  const inFlight = stats.running_tasks + stats.pending_tasks + stats.retrying_tasks;
   const chosenType = taskTypes.find(t => t.id === taskType) ?? taskTypes[0];
   const liveProblem = payloadProblem(payloadText);
+  const lineCount = payloadText.split('\n').length;
 
   const apiState = {
     status: health === undefined ? 'Checking…' : health === null ? 'Unknown' : health.status === 'ok' ? 'Healthy' : 'Unhealthy',
@@ -261,22 +279,36 @@ function App() {
   const anyUnhealthy = monitored.some(m => m.healthy === false);
   const overall = healthyCount === monitored.length ? 'healthy' : anyUnhealthy ? 'unhealthy' : 'unknown';
 
+  const headline = !hasData ? 'Connecting to your grid…'
+    : !connected ? 'The grid is out of reach.'
+      : inFlight > 0 ? 'Work is flowing.'
+        : 'Every task, accounted for.';
+  const summary = !hasData ? 'Waiting for the first response from the API.'
+    : !connected ? 'Showing the last data received. It may be out of date.'
+      : inFlight > 0
+        ? `${plural(stats.running_tasks, 'task')} running, ${stats.pending_tasks} queued and ${stats.retrying_tasks} waiting to retry, across ${plural(onlineWorkers, 'worker')}.`
+        : `${plural(onlineWorkers, 'worker')} standing by. ${stats.completed_tasks} of ${plural(stats.total_tasks, 'task')} completed, with every attempt on record.`;
+
   // `short` replaces the label in the phone tab bar, where the full one does not fit.
   const navButton = (id: Section, label: string, Icon: typeof Activity, count?: number, short = label) => (
     <button className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} onClick={() => setSection(id)}>
-      <Icon size={17} />
+      <span className="nav-icon"><Icon size={18} /></span>
       <span className="nav-label full">{label}</span>
       <span className="nav-label short">{short}</span>
       {count !== undefined && <span className="nav-count">{hasData ? count : '—'}</span>}
     </button>
   );
 
+  const newTaskButton = <button className="button-primary" onClick={() => openSubmit()}><Plus size={17} />New task</button>;
+
   return (
     <div className="app-shell">
+      <div className="ambient" aria-hidden="true"><i /><i /><i /></div>
+
       <aside className="sidebar">
         <div className="brand">
           <Logo />
-          <div><strong>FLOWGRID</strong><span>Task execution platform</span></div>
+          <div><strong>FLOWGRID</strong><span>Task orchestration</span></div>
         </div>
 
         <div className="sidebar-nav">
@@ -293,46 +325,64 @@ function App() {
           </nav>
         </div>
 
-        <div className="sidebar-status">
-          <span className={`pulse-dot ${connected ? 'online' : 'offline'}`} />
-          <div>
-            <strong>{connected ? 'API connected' : 'API disconnected'}</strong>
-            <span>{connected ? `${stats.active_workers} worker${stats.active_workers === 1 ? '' : 's'} online` : 'Waiting for backend'}</span>
-          </div>
+        <div className={`sidebar-status ${connected ? 'online' : 'offline'}`}>
+          <div className="signal" aria-hidden="true"><i /><i /><i /><i /></div>
+          <strong>{connected ? 'API connected' : 'API disconnected'}</strong>
+          <span>{connected ? `${plural(stats.active_workers, 'worker')} online` : 'Waiting for backend'}</span>
         </div>
       </aside>
 
       <main className="main-area">
         <header className="topbar">
-          <div className="topbar-title">
-            <h1>{pages[section].title}</h1>
-            <p>{pages[section].description}</p>
-          </div>
+          <div className="breadcrumb"><span>FLOWGRID</span><b>/</b><strong>{pages[section].title}</strong></div>
           <div className="topbar-actions">
             <span className={`connection-chip ${connected ? 'online' : 'offline'}`} role="status">
-              <span className={`pulse-dot ${connected ? 'online' : 'offline'}`} />
+              <span className="pulse-dot" />
               {lastUpdated ? `${connected ? 'Live' : 'Stale'} · updated ${ago(lastUpdated.toISOString())}` : 'Awaiting data'}
             </span>
             <button className="icon-button" aria-label="Refresh data" title="Refresh data" onClick={() => { void refresh(); void refreshHealth(); }}>
               <RefreshCw size={16} className={loading ? 'spin' : ''} />
             </button>
-            <button className="button-primary" onClick={() => openSubmit()}><Plus size={16} />New task</button>
+            {section !== 'overview' && newTaskButton}
           </div>
         </header>
 
         <div className="content-wrap" key={section}>
           {error && (
             <div className="connection-banner" role="alert">
-              <CircleAlert size={18} />
+              <CircleAlert size={19} />
               <div><strong>Backend unavailable</strong><span>{error}. Start the Docker Compose stack or run the API locally to populate live data.</span></div>
-              <button className="button-secondary" onClick={() => void refresh()}><RefreshCw size={14} />Retry</button>
+              <button className="button-ghost" onClick={() => void refresh()}><RefreshCw size={14} />Retry</button>
             </div>
+          )}
+
+          {section === 'overview' && (
+            <section className="hero">
+              <div className="hero-copy">
+                <span className="eyebrow">Distributed task orchestration</span>
+                <h1>{headline}</h1>
+                <p>{summary}</p>
+                <div className="hero-actions">
+                  {newTaskButton}
+                  <button className="button-ghost" onClick={() => setSection('topology')}>See how it works <ArrowRight size={16} /></button>
+                </div>
+                <StatusLegend stats={stats} />
+              </div>
+              <ExecutionCore stats={stats} workers={sortedWorkers} ready={hasData} onWorkers={() => setSection('workers')} />
+            </section>
+          )}
+
+          {section !== 'overview' && (
+            <header className="page-hero">
+              <h1>{pages[section].title}</h1>
+              <p>{pages[section].description}</p>
+            </header>
           )}
 
           {(section === 'overview' || section === 'tasks') && !hasData && loading && <MetricSkeletons />}
 
           {(section === 'overview' || section === 'tasks') && hasData && (
-            <section className="metric-grid">
+            <section className={`metric-grid ${section === 'tasks' ? 'slim' : ''}`}>
               <MetricCard label="Total tasks" value={stats.total_tasks} detail="All submitted work" icon={<Layers3 size={15} />} tone="total" share={stats.total_tasks ? 1 : 0} />
               <MetricCard label="Pending" value={stats.pending_tasks} detail="Queued for a worker" icon={<Clock3 size={15} />} tone="pending" share={share(stats.pending_tasks)} />
               <MetricCard label="Running" value={stats.running_tasks} detail={`${stats.retrying_tasks} waiting to retry`} icon={<Zap size={15} />} tone="running" share={share(stats.running_tasks)} />
@@ -343,18 +393,16 @@ function App() {
 
           {section === 'overview' && (
             <>
-              {hasData && (
-                <section className="panel distribution-panel">
-                  <PanelHeading title="Task distribution" subtitle={`${stats.total_tasks.toLocaleString()} tasks by current state`} />
-                  <Distribution stats={stats} />
-                </section>
-              )}
+              <section className="panel">
+                <PanelHeading title="Run history" subtitle={`The ${tasks.length} most recent tasks${filter ? ' matching the status filter' : ''}. Select a bar to inspect it.`} />
+                <HistoryStrip tasks={tasks} onSelect={openTask} />
+              </section>
               <div className="overview-grid">
                 <section className="panel">
-                  <PanelHeading title="Recent tasks" subtitle="Newest first. Select a task to inspect it.">
+                  <PanelHeading title="Recent tasks" subtitle="Newest first">
                     <button className="text-button" onClick={() => setSection('tasks')}>View all <ArrowRight size={14} /></button>
                   </PanelHeading>
-                  <TaskTable tasks={tasks.slice(0, 8)} onSelect={openTask} loading={loading} compact />
+                  <TaskTable tasks={tasks.slice(0, 7)} onSelect={openTask} loading={loading} compact />
                 </section>
                 <div className="side-column">
                   <section className="panel">
@@ -363,12 +411,12 @@ function App() {
                     </PanelHeading>
                     <WorkerList workers={sortedWorkers.slice(0, 4)} />
                   </section>
-                  <section className="panel">
-                    <PanelHeading title="Run a sample" subtitle="Opens the form with an example filled in" />
+                  <section className="panel launch-panel">
+                    <PanelHeading title="Launch a scenario" subtitle="Opens the form with an example filled in" />
                     <div className="sample-grid">
-                      <button onClick={() => openSubmit('demo.add')}><span><strong>Successful task</strong><small>demo.add</small></span><ChevronRight size={16} /></button>
-                      <button onClick={() => openSubmit('demo.fail_once')}><span><strong>Retry, then succeed</strong><small>demo.fail_once</small></span><ChevronRight size={16} /></button>
-                      <button onClick={() => openSubmit('demo.fail')}><span><strong>Permanent failure</strong><small>demo.fail</small></span><ChevronRight size={16} /></button>
+                      <button className="completed" onClick={() => openSubmit('demo.add')}><Calculator size={18} /><span><strong>Successful task</strong><small>demo.add</small></span><ArrowRight size={16} /></button>
+                      <button className="retrying" onClick={() => openSubmit('demo.fail_once')}><RotateCcw size={18} /><span><strong>Retry, then succeed</strong><small>demo.fail_once</small></span><ArrowRight size={16} /></button>
+                      <button className="failed" onClick={() => openSubmit('demo.fail')}><XOctagon size={18} /><span><strong>Permanent failure</strong><small>demo.fail</small></span><ArrowRight size={16} /></button>
                     </div>
                   </section>
                 </div>
@@ -382,22 +430,20 @@ function App() {
                 title={<>{filter ? 'Filtered tasks' : 'All tasks'} <span className="heading-count">{matchingTasks}</span></>}
                 subtitle={matchingTasks > tasks.length ? `Showing the ${tasks.length} most recent. Search covers only these.` : 'Search task identifiers and filter by execution state.'}
               >
-                <div className="table-tools">
-                  <label className="search-box"><Search size={15} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search ID or type…" aria-label="Search tasks" /></label>
-                  <label className="filter-box">
-                    <Filter size={14} />
-                    <select value={filter} onChange={e => setFilter(e.target.value)} aria-label="Filter by status">
-                      <option value="">All statuses</option>
-                      <option value="PENDING">Queued</option>
-                      <option value="RUNNING">Running</option>
-                      <option value="RETRYING">Retrying</option>
-                      <option value="COMPLETED">Completed</option>
-                      <option value="FAILED">Failed</option>
-                      <option value="CANCELLED">Cancelled</option>
-                    </select>
-                  </label>
-                </div>
+                <label className="search-box"><Search size={16} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search ID or type…" aria-label="Search tasks" /></label>
               </PanelHeading>
+              <div className="filter-bar" role="group" aria-label="Filter by status">
+                {statusFilters.map(option => (
+                  <button
+                    key={option.label}
+                    className={`filter-chip ${option.value.toLowerCase() || 'total'} ${filter === option.value ? 'active' : ''}`}
+                    aria-pressed={filter === option.value}
+                    onClick={() => setFilter(option.value)}
+                  >
+                    <i />{option.label}<span>{hasData ? stats[option.key] : '—'}</span>
+                  </button>
+                ))}
+              </div>
               <TaskTable tasks={visibleTasks} onSelect={openTask} loading={loading} filtered={Boolean(filter || search)} />
             </section>
           )}
@@ -406,15 +452,15 @@ function App() {
             <>
               {hasData && (
                 <div className="summary-strip">
-                  <div><span>Online</span><strong>{connected ? onlineWorkers : '—'}</strong></div>
-                  <div><span>Executing now</span><strong>{connected ? busyWorkers : '—'}</strong></div>
-                  <div><span>Registered</span><strong>{workers.length}</strong></div>
-                  <div><span>Attempts processed</span><strong>{processedTotal.toLocaleString()}</strong></div>
+                  <div className="completed"><strong>{connected ? onlineWorkers : '—'}</strong><span>Online</span></div>
+                  <div className="running"><strong>{connected ? busyWorkers : '—'}</strong><span>Executing now</span></div>
+                  <div className="pending"><strong>{workers.length}</strong><span>Registered</span></div>
+                  <div className="total"><strong>{processedTotal.toLocaleString()}</strong><span>Attempts processed</span></div>
                 </div>
               )}
               <section className="panel">
                 <PanelHeading title="Worker fleet" subtitle="A worker counts as online only while its heartbeat is fresh.">
-                  <button className="button-secondary" onClick={() => void refresh()}><RefreshCw size={14} />Refresh</button>
+                  <button className="button-ghost" onClick={() => void refresh()}><RefreshCw size={14} />Refresh</button>
                 </PanelHeading>
                 <WorkerGrid workers={sortedWorkers} />
               </section>
@@ -424,12 +470,14 @@ function App() {
           {section === 'health' && (
             <>
               <div className={`health-summary ${overall}`}>
-                <span className="health-summary-icon">{overall === 'healthy' ? <CheckCircle2 size={22} /> : <CircleAlert size={22} />}</span>
+                <div className="gauge" style={{ ['--filled' as string]: healthyCount / monitored.length }}>
+                  <span>{healthyCount}<small>/{monitored.length}</small></span>
+                </div>
                 <div>
                   <strong>{overall === 'healthy' ? 'All monitored services are healthy' : overall === 'unhealthy' ? 'A monitored service is unhealthy' : 'Health could not be confirmed'}</strong>
                   <span>{healthyCount} of {monitored.length} checks passing. The dispatcher is not monitored.</span>
                 </div>
-                <button className="button-secondary" onClick={() => void refreshHealth()}><RefreshCw size={14} />Refresh health</button>
+                <button className="button-ghost" onClick={() => void refreshHealth()}><RefreshCw size={14} />Refresh health</button>
               </div>
 
               {healthError && <div className="error-banner" role="alert">{healthError}</div>}
@@ -437,13 +485,13 @@ function App() {
               <div className="health-grid">
                 <HealthCard
                   title="API service"
-                  icon={<Server size={16} />}
+                  icon={<Server size={20} />}
                   {...apiState}
                   detail={health ? `${health.app} · ${health.environment}` : health === undefined ? 'Waiting for the health endpoint' : 'Health endpoint not responding'}
                 />
-                <HealthCard title="PostgreSQL" icon={<Database size={16} />} detail="Database readiness check" {...dependencyState(readiness, 'postgres')} />
-                <HealthCard title="Redis" icon={<Radio size={16} />} detail="Redis connectivity check" {...dependencyState(readiness, 'redis')} />
-                <HealthCard title="Dispatcher" icon={<Send size={16} />} status="Not monitored" detail="No dispatcher heartbeat or health endpoint is currently configured." healthy={null} unmonitored />
+                <HealthCard title="PostgreSQL" icon={<Database size={20} />} detail="Database readiness check" {...dependencyState(readiness, 'postgres')} />
+                <HealthCard title="Redis" icon={<Radio size={20} />} detail="Redis connectivity check" {...dependencyState(readiness, 'redis')} />
+                <HealthCard title="Dispatcher" icon={<Send size={20} />} status="Not monitored" detail="No dispatcher heartbeat or health endpoint is currently configured." healthy={null} unmonitored />
               </div>
 
               <section className="panel">
@@ -454,25 +502,32 @@ function App() {
           )}
 
           {section === 'topology' && (
-            <section className="panel">
-              <PanelHeading title="Execution pipeline" subtitle="The path of one task, from submission to result." />
-              <ol className="topology-flow">
-                {topology.map((node, index) => (
-                  <li className={`topology-node ${node.watch === 'Not monitored' ? 'unmonitored' : ''}`} key={node.name}>
-                    <span className="topology-icon"><node.icon size={18} /></span>
-                    <span className="topology-step">Step {index + 1}</span>
-                    <strong>{node.name}</strong>
-                    <small>{node.role}</small>
-                    {node.watch && <em>{node.watch}</em>}
-                  </li>
-                ))}
-              </ol>
-              <p className="topology-return"><Check size={15} />Workers write each outcome back to PostgreSQL. Retries re-enter the pipeline through a new, delayed outbox record.</p>
+            <>
+              <section className="panel pipeline">
+                <ol className="topology-flow">
+                  {topology.map((node, index) => (
+                    <li className={`topology-node ${node.watch === 'Not monitored' ? 'unmonitored' : ''}`} key={node.name} style={{ ['--step' as string]: index }}>
+                      <span className="topology-orb"><node.icon size={24} /></span>
+                      <strong>{node.name}</strong>
+                      <small>{node.role}</small>
+                      {node.watch && <em>{node.watch}</em>}
+                    </li>
+                  ))}
+                </ol>
+                <div className="topology-return"><span><RotateCcw size={14} />Workers write outcomes back to PostgreSQL. A retry is a new, delayed outbox record.</span></div>
+              </section>
+
+              <div className="guarantees">
+                <div><span>01</span><strong>Nothing lost between save and queue</strong><p>The task and its outbox record are committed together, then published by the dispatcher.</p></div>
+                <div><span>02</span><strong>One worker per attempt</strong><p>A worker claims the task with a PostgreSQL row lock before running it.</p></div>
+                <div><span>03</span><strong>Crashes are recovered</strong><p>A running task holds a lease. If its worker stops renewing it, the task is retried.</p></div>
+              </div>
+
               <div className="topology-note">
                 <strong>Monitoring boundary</strong>
-                <p>This diagram is static. API, PostgreSQL and Redis have live checks on the Execution health page, and workers report heartbeats. Dispatcher health is not instrumented, so its live state is not inferred from Redis availability.</p>
+                <p>This diagram is static; the motion only shows direction. API, PostgreSQL and Redis have live checks on the Execution health page, and workers report heartbeats. Dispatcher health is not instrumented, so its live state is not inferred from Redis availability.</p>
               </div>
-            </section>
+            </>
           )}
 
           <footer className="page-footer">
@@ -490,38 +545,58 @@ function App() {
               <button type="button" className="icon-button" aria-label="Close" onClick={() => setShowSubmit(false)}><X size={16} /></button>
             </div>
 
-            <fieldset className="type-picker">
-              <legend>Task type</legend>
-              {taskTypes.map(type => (
-                <label key={type.id} className={taskType === type.id ? 'selected' : ''}>
-                  <input type="radio" name="task-type" value={type.id} checked={taskType === type.id} onChange={() => setTaskType(type.id)} />
-                  <strong>{type.id}</strong>
-                  <span>{type.summary}</span>
-                </label>
-              ))}
-            </fieldset>
+            <div className="submit-body">
+              <fieldset className="type-picker">
+                <legend>Task type</legend>
+                {taskTypes.map(type => (
+                  <label key={type.id} className={taskType === type.id ? 'selected' : ''}>
+                    <input type="radio" name="task-type" value={type.id} checked={taskType === type.id} onChange={() => setTaskType(type.id)} />
+                    <type.icon size={17} />
+                    <span><strong>{type.id}</strong><small>{type.summary}</small></span>
+                  </label>
+                ))}
+              </fieldset>
 
-            <div className="field-head">
-              <label htmlFor="payload">JSON payload</label>
-              <button type="button" className="text-button" onClick={() => { setPayloadText(chosenType.example); setActionError(''); }}>Use example for {chosenType.id}</button>
-            </div>
-            <textarea id="payload" rows={6} spellCheck={false} value={payloadText} onChange={e => setPayloadText(e.target.value)} aria-invalid={Boolean(liveProblem)} />
-            <div className={`field-hint ${liveProblem ? 'invalid' : 'valid'}`}>
-              {liveProblem ? <><CircleAlert size={13} />Not a valid JSON object yet</> : <><Check size={13} />Valid JSON object</>}
-            </div>
+              <div className="submit-fields">
+                <div className="field-head">
+                  <label htmlFor="payload">JSON payload</label>
+                  <button type="button" className="text-button" onClick={() => { setPayloadText(chosenType.example); setActionError(''); }}>Use example for {chosenType.id}</button>
+                </div>
+                <div className={`editor ${liveProblem ? 'invalid' : ''}`}>
+                  <div className="editor-bar">
+                    <span><FileJson2 size={13} />payload.json</span>
+                    <span className={`field-hint ${liveProblem ? 'invalid' : 'valid'}`}>
+                      {liveProblem ? <><CircleAlert size={13} />Not a valid JSON object yet</> : <><Check size={13} />Valid JSON object</>}
+                    </span>
+                  </div>
+                  <div className="editor-body">
+                    <pre ref={gutter} aria-hidden="true">{Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')}</pre>
+                    <textarea
+                      id="payload"
+                      wrap="off"
+                      spellCheck={false}
+                      value={payloadText}
+                      onChange={e => setPayloadText(e.target.value)}
+                      onScroll={e => { if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop; }}
+                      aria-invalid={Boolean(liveProblem)}
+                    />
+                  </div>
+                </div>
 
-            <div className="field-head"><label htmlFor="attempts">Maximum attempts</label></div>
-            <div className="attempt-control">
-              <input id="attempts" type="range" min="1" max="5" value={maxAttempts} onChange={e => setMaxAttempts(Number(e.target.value))} />
-              <strong>{maxAttempts}</strong>
-            </div>
+                <div className="field-head"><label htmlFor="attempts">Maximum attempts</label></div>
+                <div className="attempt-control">
+                  <input id="attempts" type="range" min="1" max="5" value={maxAttempts} onChange={e => setMaxAttempts(Number(e.target.value))} />
+                  <strong>{maxAttempts}</strong>
+                </div>
 
-            {actionError && <div className="form-error" role="alert"><CircleAlert size={15} />{actionError}</div>}
+                {actionError && <div className="form-error" role="alert"><CircleAlert size={15} />{actionError}</div>}
+              </div>
+            </div>
 
             <div className="modal-actions">
-              <button type="button" className="button-secondary" onClick={() => setShowSubmit(false)}>Cancel</button>
+              <button type="button" className="button-ghost button-secondary" onClick={() => setShowSubmit(false)}>Cancel</button>
               <button className="button-primary" disabled={submitting}>
-                {submitting ? <LoaderCircle className="spin" size={15} /> : <Zap size={15} />}
+                {submitting ? <LoaderCircle className="spin" size={16} /> : <Zap size={16} />}
                 {submitting ? 'Submitting…' : 'Submit task'}
               </button>
             </div>
@@ -531,7 +606,7 @@ function App() {
 
       {selected && (
         <div className="modal-backdrop drawer" onMouseDown={e => { if (e.target === e.currentTarget) setSelected(null); }}>
-          <section className="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+          <section className={`modal detail-modal ${selected.status.toLowerCase()}`} role="dialog" aria-modal="true" aria-labelledby="detail-title">
             <div className="modal-head">
               <div><h2 id="detail-title">{selected.task_type}</h2><p className="mono">{selected.id}</p></div>
               <button type="button" className="icon-button" aria-label="Close" onClick={() => setSelected(null)}><X size={16} /></button>
@@ -570,7 +645,7 @@ function App() {
                 <ol className="timeline">
                   {attempts.map(a => (
                     <li className={`attempt-row ${a.status.toLowerCase()}`} key={a.id}>
-                      <span className="attempt-number">#{a.attempt_number}</span>
+                      <span className="attempt-number">{a.attempt_number}</span>
                       <span className="attempt-worker">{a.worker_id}</span>
                       <StatusPill status={a.status} />
                       <span className="attempt-time">{ago(a.started_at)}</span>
@@ -583,7 +658,7 @@ function App() {
               )}
             </div>
             <div className="modal-actions">
-              <button className="button-secondary" onClick={() => setSelected(null)}>Close</button>
+              <button className="button-ghost button-secondary" onClick={() => setSelected(null)}>Close</button>
               {['PENDING', 'RETRYING', 'RUNNING'].includes(selected.status) && (
                 <button className="button-danger" onClick={() => void cancelSelected()}><X size={14} />Request cancellation</button>
               )}

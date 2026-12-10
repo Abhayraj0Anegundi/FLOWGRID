@@ -1,6 +1,6 @@
 import type { KeyboardEvent, ReactNode } from 'react';
-import { Ban, CheckCircle2, ChevronRight, CircleAlert, Clock3, Cpu, ListTodo, LoaderCircle, RefreshCw, SearchX } from 'lucide-react';
-import type { Stats, Task, TaskStatus, Worker } from './api';
+import { ArrowUpRight, Ban, CheckCircle2, CircleAlert, Clock3, Cpu, ListTodo, LoaderCircle, RefreshCw, SearchX } from 'lucide-react';
+import type { Task, TaskStatus, Worker } from './api';
 
 export const statusLabels: Record<TaskStatus, string> = {
   PENDING: 'Queued', RUNNING: 'Running', RETRYING: 'Retrying', COMPLETED: 'Completed', FAILED: 'Failed', CANCELLED: 'Cancelled',
@@ -15,27 +15,42 @@ export function ago(value?: string | null) {
   return new Date(value).toLocaleDateString();
 }
 
+export function durationSeconds(task: Task) {
+  if (!task.started_at) return 0;
+  const end = task.completed_at ? new Date(task.completed_at).getTime() : Date.now();
+  return Math.max(0, Math.round((end - new Date(task.started_at).getTime()) / 1000));
+}
+
 export function duration(task: Task) {
   if (!task.started_at) return '—';
-  const end = task.completed_at ? new Date(task.completed_at).getTime() : Date.now();
-  const seconds = Math.max(0, Math.round((end - new Date(task.started_at).getTime()) / 1000));
+  const seconds = durationSeconds(task);
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 export function shortId(id: string) { return `${id.slice(0, 8)}…${id.slice(-4)}`; }
 
-/** Three lanes merging into one node: many tasks, one flow. */
+/** Three nodes joined through a hub: one flow, many workers. */
 export function Logo() {
   return (
-    <svg className="logo" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="9" className="logo-bg" />
-      <path d="M8 9h5c5 0 4 7 9 7M8 16h14M8 23h5c5 0 4-7 9-7" className="logo-lines" />
-      <circle cx="23" cy="16" r="3" className="logo-node" />
+    <svg className="logo" width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
+      <defs>
+        <linearGradient id="logo-fill" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#58c7ff" />
+          <stop offset="50%" stopColor="#6f7bff" />
+          <stop offset="100%" stopColor="#b58cff" />
+        </linearGradient>
+      </defs>
+      <rect width="38" height="38" rx="12" fill="url(#logo-fill)" />
+      <path d="M19 19 11 11M19 19l10-2M19 19l-5 10" stroke="#0a0b1e" strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx="19" cy="19" r="4.2" fill="#0a0b1e" />
+      <circle cx="11" cy="11" r="3" fill="#fff" />
+      <circle cx="29" cy="17" r="3" fill="#fff" />
+      <circle cx="14" cy="29" r="3" fill="#fff" />
     </svg>
   );
 }
 
-function statusIcon(status: string) {
+export function statusIcon(status: string) {
   if (status === 'COMPLETED') return CheckCircle2;
   if (status === 'RUNNING') return LoaderCircle;
   if (status === 'FAILED') return CircleAlert;
@@ -48,7 +63,7 @@ export function StatusPill({ status }: { status: TaskStatus | string }) {
   const Icon = statusIcon(status);
   return (
     <span className={`status-pill ${status.toLowerCase()}`}>
-      <Icon size={12} className={status === 'RUNNING' ? 'spin' : ''} />
+      <Icon size={13} className={status === 'RUNNING' ? 'spin' : ''} />
       {statusLabels[status as TaskStatus] ?? status}
     </span>
   );
@@ -71,7 +86,7 @@ export function MetricCard({ label, value, detail, icon, tone, share }: {
 }) {
   return (
     <div className={`metric-card ${tone}`}>
-      <div className="metric-top"><span>{label}</span><span className="metric-icon">{icon}</span></div>
+      <div className="metric-top"><span className="metric-icon">{icon}</span><span>{label}</span></div>
       <div className="metric-value">{value.toLocaleString()}</div>
       <div className="metric-detail">{detail}</div>
       <div className="metric-meter" aria-hidden="true"><i style={{ width: `${Math.min(100, share * 100)}%` }} /></div>
@@ -87,39 +102,17 @@ export function MetricSkeletons() {
   );
 }
 
-export function Distribution({ stats }: { stats: Stats }) {
-  const rows = [
-    { label: 'Completed', value: stats.completed_tasks, tone: 'completed' },
-    { label: 'Queued', value: stats.pending_tasks, tone: 'pending' },
-    { label: 'Running', value: stats.running_tasks, tone: 'running' },
-    { label: 'Retrying', value: stats.retrying_tasks, tone: 'retrying' },
-    { label: 'Failed', value: stats.failed_tasks, tone: 'failed' },
-    { label: 'Cancelled', value: stats.cancelled_tasks, tone: 'cancelled' },
-  ];
-  const total = Math.max(1, stats.total_tasks);
-  return (
-    <div className="distribution">
-      <div className="distribution-bar" role="img" aria-label={rows.map(r => `${r.label} ${r.value}`).join(', ')}>
-        {rows.filter(r => r.value > 0).map(r => <i key={r.label} className={r.tone} style={{ width: `${r.value / total * 100}%` }} />)}
-      </div>
-      <div className="distribution-legend">
-        {rows.map(r => <div key={r.label}><span className={`legend-dot ${r.tone}`} />{r.label}<strong>{r.value}</strong></div>)}
-      </div>
-    </div>
-  );
-}
-
 export function TaskTable({ tasks, onSelect, loading, filtered = false, compact = false }: {
   tasks: Task[]; onSelect: (task: Task) => void; loading: boolean; filtered?: boolean; compact?: boolean;
 }) {
   if (loading && tasks.length === 0) {
-    return <div className="table-empty"><LoaderCircle className="spin" size={20} /><span>Loading task data…</span></div>;
+    return <div className="table-empty"><LoaderCircle className="spin" size={22} /><span>Loading task data…</span></div>;
   }
   if (tasks.length === 0 && filtered) {
-    return <div className="table-empty"><div className="empty-icon"><SearchX size={20} /></div><strong>No matching tasks</strong><span>Change the search text or status filter.</span></div>;
+    return <div className="table-empty"><div className="empty-icon"><SearchX size={22} /></div><strong>No matching tasks</strong><span>Change the search text or status filter.</span></div>;
   }
   if (tasks.length === 0) {
-    return <div className="table-empty"><div className="empty-icon"><ListTodo size={20} /></div><strong>No tasks yet</strong><span>Submit a sample workload to see it move through the queue.</span></div>;
+    return <div className="table-empty"><div className="empty-icon"><ListTodo size={22} /></div><strong>No tasks yet</strong><span>Submit a sample workload to see it move through the queue.</span></div>;
   }
 
   const openOnKey = (event: KeyboardEvent, task: Task) => {
@@ -130,51 +123,52 @@ export function TaskTable({ tasks, onSelect, loading, filtered = false, compact 
   };
 
   return (
-    <div className="table-scroll">
-      <table className={`task-table ${compact ? 'compact' : ''}`}>
-        <thead>
-          <tr>
-            <th>Task</th>
-            <th>Status</th>
-            <th className="col-attempts">Attempts</th>
-            {!compact && <th className="col-duration">Duration</th>}
-            <th className="col-created">Created</th>
-            {!compact && <th className="col-updated">Updated</th>}
-            <th className="col-open" aria-label="Open" />
-          </tr>
-        </thead>
-        <tbody>
-          {tasks.map(task => {
-            const Icon = statusIcon(task.status);
-            return (
-              <tr key={task.id} tabIndex={0} onClick={() => onSelect(task)} onKeyDown={e => openOnKey(e, task)}>
-                <td>
-                  <div className="task-id">
-                    <span className={`task-mark ${task.status.toLowerCase()}`}><Icon size={14} className={task.status === 'RUNNING' ? 'spin' : ''} /></span>
-                    <div><strong>{task.task_type}</strong><small>{shortId(task.id)}</small></div>
-                  </div>
-                </td>
-                <td><StatusPill status={task.status} /></td>
-                <td className="col-attempts">
-                  <span className="attempt-count">{task.attempts}<span> / {task.max_attempts}</span></span>
-                </td>
-                {!compact && <td className="col-duration time-cell">{duration(task)}</td>}
-                <td className="col-created time-cell">{ago(task.created_at)}</td>
-                {!compact && <td className="col-updated time-cell">{ago(task.updated_at)}</td>}
-                <td className="col-open"><ChevronRight size={16} /></td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <table className={`task-table ${compact ? 'compact' : ''}`}>
+      <thead>
+        <tr>
+          <th>Task</th>
+          <th>Status</th>
+          <th className="col-attempts">Attempts</th>
+          {!compact && <th className="col-duration">Duration</th>}
+          <th className="col-created">Created</th>
+          {!compact && <th className="col-updated">Updated</th>}
+          <th className="col-open" aria-label="Open" />
+        </tr>
+      </thead>
+      <tbody>
+        {tasks.map(task => {
+          const Icon = statusIcon(task.status);
+          return (
+            <tr key={task.id} className={task.status.toLowerCase()} tabIndex={0} onClick={() => onSelect(task)} onKeyDown={e => openOnKey(e, task)}>
+              <td>
+                <div className="task-id">
+                  <span className="task-mark"><Icon size={16} className={task.status === 'RUNNING' ? 'spin' : ''} /></span>
+                  <div><strong>{task.task_type}</strong><small>{shortId(task.id)}</small></div>
+                </div>
+              </td>
+              <td><StatusPill status={task.status} /></td>
+              <td className="col-attempts">
+                <span className="attempt-dots" aria-label={`${task.attempts} of ${task.max_attempts} attempts`}>
+                  {Array.from({ length: task.max_attempts }, (_, i) => <i key={i} className={i < task.attempts ? 'used' : ''} />)}
+                  <span>{task.attempts}/{task.max_attempts}</span>
+                </span>
+              </td>
+              {!compact && <td className="col-duration time-cell">{duration(task)}</td>}
+              <td className="col-created time-cell">{ago(task.created_at)}</td>
+              {!compact && <td className="col-updated time-cell">{ago(task.updated_at)}</td>}
+              <td className="col-open"><ArrowUpRight size={17} /></td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
 function NoWorkers() {
   return (
     <div className="table-empty">
-      <div className="empty-icon"><Cpu size={20} /></div>
+      <div className="empty-icon"><Cpu size={22} /></div>
       <strong>No workers detected</strong>
       <span>Start the FLOWGRID worker service to register its heartbeat.</span>
     </div>
@@ -185,6 +179,14 @@ function WorkerState({ status }: { status: Worker['status'] }) {
   return <span className={`worker-state ${status.toLowerCase()}`}><i />{status}</span>;
 }
 
+function WorkerOrb({ worker }: { worker: Worker }) {
+  return (
+    <span className={`worker-orb ${worker.status.toLowerCase()} ${worker.current_task_id ? 'busy' : ''}`}>
+      <Cpu size={18} />
+    </span>
+  );
+}
+
 /** Compact rows for the overview. */
 export function WorkerList({ workers }: { workers: Worker[] }) {
   if (!workers.length) return <NoWorkers />;
@@ -192,7 +194,7 @@ export function WorkerList({ workers }: { workers: Worker[] }) {
     <div className="worker-list">
       {workers.map(worker => (
         <div className="worker-row" key={worker.worker_id}>
-          <span className={`worker-avatar ${worker.status.toLowerCase()}`}><Cpu size={15} /></span>
+          <WorkerOrb worker={worker} />
           <div className="worker-info">
             <strong>{worker.worker_id}</strong>
             <span>{worker.current_task_id ? `Executing ${shortId(worker.current_task_id)}` : `Heartbeat ${ago(worker.last_heartbeat_at)}`}</span>
@@ -204,34 +206,56 @@ export function WorkerList({ workers }: { workers: Worker[] }) {
   );
 }
 
-/** Detailed cards for the worker and health pages. */
+/** Detailed cards for the worker and health pages. Offline workers are listed compactly. */
 export function WorkerGrid({ workers }: { workers: Worker[] }) {
   if (!workers.length) return <NoWorkers />;
+  const active = workers.filter(w => w.status !== 'OFFLINE');
+  const offline = workers.filter(w => w.status === 'OFFLINE');
   return (
-    <div className="worker-grid">
-      {workers.map(worker => (
-        <article className={`worker-card ${worker.status.toLowerCase()}`} key={worker.worker_id}>
-          <header>
-            <span className={`worker-avatar ${worker.status.toLowerCase()}`}><Cpu size={17} /></span>
-            <div className="worker-info">
-              <strong title={worker.worker_id}>{worker.worker_id}</strong>
-              <span>{worker.hostname}</span>
-            </div>
-            <WorkerState status={worker.status} />
-          </header>
-          <div className={`worker-activity ${worker.current_task_id ? 'busy' : ''}`}>
-            {worker.current_task_id
-              ? <><LoaderCircle size={13} className="spin" /><span>Executing</span><code>{shortId(worker.current_task_id)}</code></>
-              : <span>{worker.status === 'ONLINE' ? 'Idle, waiting for work' : worker.status === 'OFFLINE' ? 'Not running' : 'State unknown'}</span>}
-          </div>
-          <dl>
-            <div><dt>Processed</dt><dd>{worker.processed_tasks}</dd></div>
-            <div><dt>Last heartbeat</dt><dd>{ago(worker.last_heartbeat_at)}</dd></div>
-            <div><dt>Started</dt><dd>{ago(worker.started_at)}</dd></div>
-          </dl>
-        </article>
-      ))}
-    </div>
+    <>
+      {active.length > 0 && (
+        <div className="worker-grid">
+          {active.map(worker => (
+            <article className={`worker-card ${worker.status.toLowerCase()} ${worker.current_task_id ? 'busy' : ''}`} key={worker.worker_id}>
+              <header>
+                <WorkerOrb worker={worker} />
+                <div className="worker-info">
+                  <strong title={worker.worker_id}>{worker.worker_id}</strong>
+                  <span>{worker.hostname}</span>
+                </div>
+                <WorkerState status={worker.status} />
+              </header>
+              <div className={`worker-activity ${worker.current_task_id ? 'busy' : ''}`}>
+                {worker.current_task_id
+                  ? <><span>Executing</span><code>{shortId(worker.current_task_id)}</code></>
+                  : <span>{worker.status === 'ONLINE' ? 'Idle, waiting for work' : 'State unknown'}</span>}
+                <i aria-hidden="true" />
+              </div>
+              <dl>
+                <div><dt>Processed</dt><dd>{worker.processed_tasks}</dd></div>
+                <div><dt>Heartbeat</dt><dd>{ago(worker.last_heartbeat_at)}</dd></div>
+                <div><dt>Started</dt><dd>{ago(worker.started_at)}</dd></div>
+              </dl>
+            </article>
+          ))}
+        </div>
+      )}
+      {offline.length > 0 && (
+        <div className="offline-workers">
+          <h3>Offline · {offline.length}</h3>
+          <ul>
+            {offline.map(worker => (
+              <li key={worker.worker_id}>
+                <span className="worker-id">{worker.worker_id}</span>
+                <span>{worker.processed_tasks} processed</span>
+                <span>last seen {ago(worker.last_heartbeat_at)}</span>
+                <WorkerState status={worker.status} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -241,11 +265,8 @@ export function HealthCard({ title, status, detail, healthy, icon, unmonitored =
   const tone = healthy === true ? 'healthy' : healthy === false ? 'unhealthy' : 'unknown';
   return (
     <div className={`health-card ${tone} ${unmonitored ? 'unmonitored' : ''}`}>
-      <div className="health-card-top">
-        <span className="health-icon">{icon}</span>
-        <span className="health-title">{title}</span>
-        <span className="health-indicator" />
-      </div>
+      <span className="health-icon">{icon}</span>
+      <span className="health-title">{title}</span>
       <strong>{status}</strong>
       <p>{detail}</p>
     </div>
