@@ -2,40 +2,85 @@
 
 What has been checked, in which environment, and what has not. Current results come first; older results are kept under [Historical record](#historical-record).
 
-## Current results
+All current results are from **10 December 2026**, on branch `feature/heartbeat-dashboard-checkpoint`. The local results were recorded at commit `1221b93` and the GitHub Actions run at `ee4f88c`; backend and frontend code are identical in the two.
 
-- **Date:** 10 December 2026
-- **Code:** commit `1221b93` on branch `feature/heartbeat-dashboard-checkpoint`
-- **Machine:** Windows 11 with Docker Desktop. Backend checks ran in Linux containers with Python 3.12, using the project's backend image dependencies with the source mounted read-only.
+- [GitHub Actions](#github-actions)
+- [Local unit tests](#local-unit-tests)
+- [Local PostgreSQL and Redis integration tests](#local-postgresql-and-redis-integration-tests)
+- [Manual checks and demonstrations](#manual-checks-and-demonstrations)
+- [Not verified](#not-verified)
 
-| Category | Environment | Result | Limitations |
+## GitHub Actions
+
+**Run [48569345887](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887): success.** This is the first run with PostgreSQL enabled, and so far the only one.
+
+| Item | Value |
+|---|---|
+| Workflow | [`backend-tests.yml`](../.github/workflows/backend-tests.yml) |
+| Date | 10 December 2026 |
+| Commit | `ee4f88c` |
+| Trigger | Manual (`workflow_dispatch`) |
+| Python | 3.12 |
+| PostgreSQL | 16.16, from the `postgres:16-alpine` service container |
+| Service health | Healthy (`pg_isready`, every 5s, up to 10 retries) |
+| Test database | `flowgrid_test`, user `flowgrid`, port 5432, with a CI-only password defined in the workflow |
+| Total tests | 72 |
+| Passed | 72 |
+| Failed | 0 |
+| Skipped | 0 |
+| Warnings | 1: Starlette deprecation of `httpx` in its test client |
+| Job duration | About 40 seconds |
+
+The 72 tests are 40 that use SQLite and 32 PostgreSQL integration tests (11 cancellation, 21 lease recovery). The workflow sets `TEST_POSTGRES_URL` and fails if it is missing, so the PostgreSQL tests cannot be skipped unnoticed. Each of them creates its own schema and drops it afterwards.
+
+The workflow runs on pushes and pull requests to `main` or `master`, and on manual dispatch. It does **not** start Redis (the tests use fake Redis clients), run a deployed stack or build the frontend.
+
+An earlier run, on `main` at the initial commit (9 December), also succeeded. It used the previous workflow, which had no PostgreSQL service.
+
+### Maintenance note (non-blocking)
+
+GitHub reported that `actions/checkout@v4` and `actions/setup-python@v5` target Node.js 20, which is deprecated, and ran them on Node.js 24. The run was not affected. Upgrading these actions is a separate task.
+
+## Local unit tests
+
+Windows 11 with Docker Desktop. Tests ran in Linux containers with Python 3.12 and the source mounted read-only. These use SQLite in memory and a fake Redis.
+
+| Check | Result | Limitations |
+|---|---|---|
+| SQLite unit and API tests | 40 passed | SQLite ignores row locks, so these say nothing about concurrency |
+| Full suite with PostgreSQL not configured | 40 passed, 32 skipped | The skipped tests are the PostgreSQL ones |
+
+## Local PostgreSQL and Redis integration tests
+
+Same machine, with a temporary PostgreSQL 16 server.
+
+| Check | Redis | Result | Limitations |
 |---|---|---|---|
-| SQLite unit and API tests | SQLite in memory, fake Redis | 40 passed | SQLite ignores row locks, so these say nothing about concurrency |
-| PostgreSQL integration: cancellation | Temporary PostgreSQL 16, fake Redis | 11 passed | Redis behaviour not exercised |
-| PostgreSQL integration: lease recovery | Temporary PostgreSQL 16, fake Redis | 21 passed | Leases are expired by editing rows, not by waiting; Redis behaviour not exercised |
-| Full backend suite, PostgreSQL enabled | As above | 72 passed (the three rows above) | One third-party deprecation warning |
-| Full backend suite, PostgreSQL not configured | No network | 40 passed, 32 skipped | The skipped tests are the PostgreSQL ones |
-| Repeated integration runs | Temporary PostgreSQL 16 | 32 tests, 20 consecutive runs, all passed | Run on the same code just before it was committed |
-| Redis integration tests (automated) | None | **No automated tests use a real Redis** | Consumer groups and `XAUTOCLAIM` have no automated coverage |
+| Cancellation tests | Fake | 11 passed | Redis behaviour not exercised |
+| Lease recovery tests | Fake | 21 passed | Leases are expired by editing rows, not by waiting |
+| Full backend suite | Fake | 72 passed | One third-party deprecation warning |
+| Repeated integration runs | Fake | 32 tests, 20 consecutive runs, all passed | Run on the same code just before it was committed |
+| Heartbeat check, `backend/heartbeat_live_check.py` (run by hand) | **Real Redis 7** | Passed: lease renewed, worker heartbeat updated, message kept by its worker, idle timer reset | Covers renewal only, not recovery |
+
+**No automated test uses a real Redis**, so consumer groups and `XAUTOCLAIM` have no automated coverage.
+
+## Manual checks and demonstrations
+
+Run by hand. None of these are part of CI.
+
+| Check | Environment | Result | Limitations |
+|---|---|---|---|
+| Smoke test, `flowgrid_smoke_test.py` | Temporary stack: API, dispatcher, one worker, PostgreSQL 16, Redis 7 | 3 of 3 passed: success, retry then success, failure after 3 attempts | One worker; no crash or cancellation scenarios |
 | Migration | Temporary PostgreSQL 16 | `alembic upgrade head` applied `0001_initial` | Downgrade not tested |
-| Smoke test, `flowgrid_smoke_test.py` (manual) | Temporary stack: API, dispatcher, one worker, PostgreSQL 16, Redis 7 | 3 of 3 passed: success, retry then success, failure after 3 attempts | One worker; no crash or cancellation scenarios |
-| Heartbeat check, `backend/heartbeat_live_check.py` (manual) | Temporary PostgreSQL 16 and Redis 7 | Passed: lease renewed, worker heartbeat updated, message kept by its worker, idle timer reset | Covers renewal only, not recovery |
 | Frontend type check and build | `node:22-alpine`, `npm install` then `npm run build` | Passed | No lockfile; no frontend tests |
 | Dashboard port | The locally running Compose stack | <http://localhost:8081> served the dashboard and `/ready` reported PostgreSQL and Redis `ok` | These containers were built from an earlier version of the code, so this confirms the port, not the latest fixes |
-
-### GitHub Actions
-
-The [workflow](../.github/workflows/backend-tests.yml) runs `pytest` on Python 3.12 for pushes and pull requests to `main` or `master`, and on manual dispatch.
-
-- It has no PostgreSQL service, so the 32 PostgreSQL tests are skipped.
-- It does not start Redis or build the frontend.
-- As of 10 December 2026 its only run was a successful one on `main` at the initial commit (9 December). It has not run against the commits on the feature branch.
 
 ## Not verified
 
 - Building the images from the current commit and starting them with `docker compose up --build`.
 - Several workers running at once in a deployed stack.
-- Killing a worker container and watching the task recover end to end. (The PostgreSQL tests cover the database side, including killing a worker process during a cancellation.)
+- Killing a worker container and watching the task recover end to end, with a real Redis. (The PostgreSQL tests cover the database side, including killing a worker process during a cancellation.)
+- A CI run triggered by a push or pull request.
 - Clicking through the dashboard in a browser.
 - The frontend development server (`npm run dev`).
 - The Windows launcher scripts, end to end.

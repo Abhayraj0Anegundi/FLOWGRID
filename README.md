@@ -10,7 +10,7 @@ It is a local-development project, **not a production-ready service**. See [Limi
 
 - **Design:** PostgreSQL holds all task state; Redis Streams only carries task IDs; a transactional outbox connects the two. See [Architecture](#architecture).
 - **Reliability work:** three concurrency and recovery bugs found, reproduced with tests and fixed. See [Reliability and failure handling](#reliability-and-failure-handling).
-- **Evidence:** 72 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery. See [Testing and verification](#testing-and-verification).
+- **Evidence:** 72 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, [passing in GitHub Actions](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887). See [Testing and verification](#testing-and-verification).
 
 ## Contents
 
@@ -221,7 +221,21 @@ More detail: [docs/api.md](docs/api.md).
 
 ## Testing and verification
 
-Results on 10 December 2026, at commit `1221b93`:
+### Continuous integration
+
+[GitHub Actions](.github/workflows/backend-tests.yml) runs the backend tests on pushes and pull requests to `main` or `master`, and on manual dispatch. The workflow:
+
+1. starts a disposable PostgreSQL 16 service and waits until it is healthy;
+2. sets `TEST_POSTGRES_URL`, which enables the PostgreSQL integration tests, and fails if it is missing;
+3. runs the complete backend suite: 40 tests on SQLite and 32 on PostgreSQL.
+
+**Latest recorded run:** [72 passed, 0 failed, 0 skipped](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887) on 10 December 2026, at commit `ee4f88c`.
+
+CI uses a fake Redis and does not build the frontend.
+
+### Local results
+
+Run on 10 December 2026, at commit `1221b93`:
 
 | Check | Environment | Result |
 |---|---|---|
@@ -234,7 +248,7 @@ Results on 10 December 2026, at commit `1221b93`:
 
 SQLite ignores row locks, so concurrency behaviour is tested only on PostgreSQL. To test a race, a test pauses one transaction just before it commits and waits until PostgreSQL reports the other as blocked, so the result does not depend on timing.
 
-**What CI covers:** [GitHub Actions](.github/workflows/backend-tests.yml) runs the backend tests on pushes and pull requests to `main`. It has no PostgreSQL service, so **the 32 PostgreSQL tests are skipped there**. It does not build the frontend. There are no automated tests against a real Redis, and no frontend tests.
+No automated test uses a real Redis, and there are no frontend tests.
 
 Full record: [docs/verification.md](docs/verification.md).
 
