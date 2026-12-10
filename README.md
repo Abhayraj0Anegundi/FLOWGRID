@@ -229,7 +229,7 @@ More detail: [docs/api.md](docs/api.md).
 2. sets `TEST_POSTGRES_URL`, which enables the PostgreSQL integration tests, and fails if it is missing;
 3. runs the complete backend suite: 40 tests on SQLite and 32 on PostgreSQL.
 
-**Latest recorded run:** [72 passed, 0 failed, 0 skipped](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887) on 10 December 2026, at commit `ee4f88c`.
+**Latest recorded run:** [72 passed, 0 failed, 0 skipped, 1 warning](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48583575291) on 10 December 2026, at commit `501f12c`, triggered by [pull request #1](https://github.com/Abhayraj0Anegundi/FLOWGRID/pull/1). An [earlier manual run](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/runs/48569345887) at commit `ee4f88c` also passed all 72 tests.
 
 CI uses a fake Redis and does not build the frontend.
 
