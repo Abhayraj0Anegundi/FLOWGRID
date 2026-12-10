@@ -37,7 +37,7 @@ const topology = [
   { name: 'Dashboard', role: 'Submits a task over HTTP', icon: Globe, watch: '' },
   { name: 'FastAPI', role: 'Validates the request', icon: Server, watch: 'Health check' },
   { name: 'PostgreSQL · Outbox', role: 'Saves task and outbox record in one transaction', icon: Database, watch: 'Readiness check' },
-  { name: 'Dispatcher', role: 'Publishes committed outbox records', icon: Send, watch: 'Not monitored' },
+  { name: 'Dispatcher', role: 'Publishes committed outbox records', icon: Send, watch: 'Not monitored', caption: 'Health endpoint not configured' },
   { name: 'Redis Streams', role: 'Delivers task IDs to the consumer group', icon: Radio, watch: 'Readiness check' },
   { name: 'Workers', role: 'Claim, execute and record the task', icon: Cpu, watch: 'Heartbeats' },
 ];
@@ -511,6 +511,7 @@ function App() {
                       <strong>{node.name}</strong>
                       <small>{node.role}</small>
                       {node.watch && <em>{node.watch}</em>}
+                      {node.caption && <span className="topology-caption">{node.caption}</span>}
                     </li>
                   ))}
                 </ol>
