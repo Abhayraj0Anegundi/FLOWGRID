@@ -1,18 +1,45 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Activity, ArrowUpRight, AudioWaveform, Check, CheckCircle2,
-  ChevronRight, CircleAlert, Clock3, Command, Cpu, FileJson2,
-  Filter, Gauge, GitBranch, Layers3, ListTodo, LoaderCircle, Plus, RefreshCw,
-  Search, Server, TerminalSquare, X, Zap,
+  Activity, ArrowRight, Check, CheckCircle2, ChevronRight, CircleAlert, Clock3, Cpu, Database,
+  FileJson2, Filter, GitBranch, Globe, LayoutDashboard, Layers3, ListTodo, LoaderCircle, Plus,
+  Radio, RefreshCw, Search, Send, Server, X, Zap,
 } from 'lucide-react';
-import { api, type Attempt, type HealthResponse, type ReadinessResult, type Stats, type Task, type TaskStatus, type Worker } from './api';
+import { api, type Attempt, type HealthResponse, type ReadinessResult, type Stats, type Task, type Worker } from './api';
+import {
+  DetailItem, Distribution, HealthCard, Logo, MetricCard, MetricSkeletons, PanelHeading, StatusPill,
+  TaskTable, WorkerGrid, WorkerList, ago, duration, shortId,
+} from './components';
+
 type Section = 'overview' | 'tasks' | 'workers' | 'health' | 'topology';
-const statusLabels: Record<TaskStatus, string> = {
-  PENDING: 'Queued', RUNNING: 'Running', RETRYING: 'Retrying', COMPLETED: 'Completed', FAILED: 'Failed', CANCELLED: 'Cancelled',
-};
+
 const initialStats: Stats = { total_tasks: 0, pending_tasks: 0, running_tasks: 0, retrying_tasks: 0, completed_tasks: 0, failed_tasks: 0, cancelled_tasks: 0, active_workers: 0 };
 // Shorter than the 5-second poll, so a hung check is reported before the next one starts.
 const HEALTH_TIMEOUT_MS = 4000;
+
+const pages: Record<Section, { title: string; description: string }> = {
+  overview: { title: 'Overview', description: 'Live view of tasks and workers' },
+  tasks: { title: 'Tasks', description: 'Inspect, filter and control submitted work' },
+  workers: { title: 'Workers', description: 'Processes consuming the Redis stream' },
+  health: { title: 'Execution health', description: 'API and infrastructure dependency checks' },
+  topology: { title: 'Queue topology', description: 'How a task moves through FLOWGRID' },
+};
+
+const taskTypes = [
+  { id: 'demo.echo', summary: 'Returns your payload', example: '{\n  "message": "Hello from FLOWGRID"\n}' },
+  { id: 'demo.add', summary: 'Adds numbers a and b', example: '{\n  "a": 24,\n  "b": 18\n}' },
+  { id: 'demo.delay', summary: 'Waits up to 10 seconds', example: '{\n  "seconds": 8\n}' },
+  { id: 'demo.fail_once', summary: 'Fails once, then succeeds', example: '{}' },
+  { id: 'demo.fail', summary: 'Always fails', example: '{}' },
+];
+
+const topology = [
+  { name: 'Dashboard', role: 'Submits tasks over HTTP', icon: Globe, watch: '' },
+  { name: 'FastAPI', role: 'Validates and saves the task', icon: Server, watch: 'Health check' },
+  { name: 'PostgreSQL', role: 'Stores the task and its outbox record in one transaction', icon: Database, watch: 'Readiness check' },
+  { name: 'Dispatcher', role: 'Publishes committed outbox records', icon: Send, watch: 'Not monitored' },
+  { name: 'Redis Streams', role: 'Delivers task IDs to the consumer group', icon: Radio, watch: 'Readiness check' },
+  { name: 'Workers', role: 'Claim, execute and record each task', icon: Cpu, watch: 'Heartbeats' },
+];
 
 // undefined means no check has finished yet; null means the last check failed.
 function dependencyState(readiness: ReadinessResult | null | undefined, name: 'postgres' | 'redis') {
@@ -22,26 +49,14 @@ function dependencyState(readiness: ReadinessResult | null | undefined, name: 'p
   return { status: 'Unknown', healthy: null };
 }
 
-function ago(value?: string | null) {
-  if (!value) return '—';
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return new Date(value).toLocaleDateString();
-}
-function duration(task: Task) {
-  if (!task.started_at) return '—';
-  const end = task.completed_at ? new Date(task.completed_at).getTime() : Date.now();
-  const seconds = Math.max(0, Math.round((end - new Date(task.started_at).getTime()) / 1000));
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-function shortId(id: string) { return `${id.slice(0, 8)}…${id.slice(-4)}`; }
-
-function StatusPill({ status }: { status: TaskStatus | string }) {
-  const cls = status.toLowerCase();
-  const Icon = status === 'COMPLETED' ? CheckCircle2 : status === 'RUNNING' ? LoaderCircle : status === 'FAILED' ? CircleAlert : status === 'RETRYING' ? RefreshCw : Clock3;
-  return <span className={`status-pill ${cls}`}><Icon size={12} className={status === 'RUNNING' ? 'spin' : ''} />{statusLabels[status as TaskStatus] ?? status}</span>;
+function payloadProblem(text: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'Payload must be a JSON object.';
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : 'Invalid JSON payload.';
+  }
 }
 
 function App() {
@@ -164,6 +179,16 @@ function App() {
     return () => { active = false; window.clearInterval(timer); };
   }, [selectedTaskId]);
 
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setShowSubmit(false);
+      setSelected(null);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, []);
+
   // While the API is unreachable the last known statuses may be wrong, so show them as unknown.
   const sortedWorkers = useMemo(() => [...workers]
     .sort((a, b) => Number(b.status === 'ONLINE') - Number(a.status === 'ONLINE') || b.last_heartbeat_at.localeCompare(a.last_heartbeat_at))
@@ -179,12 +204,9 @@ function App() {
   async function submitTask(event: FormEvent) {
     event.preventDefault();
     setActionError('');
-    let payload: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(payloadText);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Payload must be a JSON object.');
-      payload = parsed as Record<string, unknown>;
-    } catch (err) { setActionError(err instanceof Error ? err.message : 'Invalid JSON payload.'); return; }
+    const problem = payloadProblem(payloadText);
+    if (problem) { setActionError(problem); return; }
+    const payload = JSON.parse(payloadText) as Record<string, unknown>;
     setSubmitting(true);
     try {
       await api.createTask(taskType, payload, maxAttempts);
@@ -212,235 +234,365 @@ function App() {
     } catch (err) { setActionError(err instanceof Error ? err.message : 'Cancellation failed.'); }
   }
 
- const pageTitle =
-  section === 'overview' ? 'System overview' :
-  section === 'tasks' ? 'Task explorer' :
-  section === 'workers' ? 'Worker fleet' :
-  section === 'health' ? 'Execution health' :
-  'Queue topology';
+  function openSubmit(type?: string) {
+    const preset = taskTypes.find(t => t.id === type);
+    if (preset) {
+      setTaskType(preset.id);
+      setPayloadText(preset.example);
+      setMaxAttempts(3);
+    }
+    setActionError('');
+    setShowSubmit(true);
+  }
 
-const pageDescription =
-  section === 'overview' ? 'A live view of your distributed execution plane.' :
-  section === 'tasks' ? 'Inspect, filter and control submitted workloads.' :
-  section === 'workers' ? 'Processes consuming work from the Redis stream.' :
-  section === 'health' ? 'Live status of API services and infrastructure dependencies.' :
-  'Visualize how tasks move through the FLOWGRID execution system.';
+  const share = (value: number) => stats.total_tasks ? value / stats.total_tasks : 0;
+  const onlineWorkers = sortedWorkers.filter(w => w.status === 'ONLINE').length;
+  const busyWorkers = sortedWorkers.filter(w => w.status === 'ONLINE' && w.current_task_id).length;
+  const processedTotal = workers.reduce((sum, w) => sum + w.processed_tasks, 0);
+  const chosenType = taskTypes.find(t => t.id === taskType) ?? taskTypes[0];
+  const liveProblem = payloadProblem(payloadText);
+
+  const apiState = {
+    status: health === undefined ? 'Checking…' : health === null ? 'Unknown' : health.status === 'ok' ? 'Healthy' : 'Unhealthy',
+    healthy: health ? health.status === 'ok' : null,
+  };
+  const monitored = [apiState, dependencyState(readiness, 'postgres'), dependencyState(readiness, 'redis')];
+  const healthyCount = monitored.filter(m => m.healthy === true).length;
+  const anyUnhealthy = monitored.some(m => m.healthy === false);
+  const overall = healthyCount === monitored.length ? 'healthy' : anyUnhealthy ? 'unhealthy' : 'unknown';
+
+  // `short` replaces the label in the phone tab bar, where the full one does not fit.
+  const navButton = (id: Section, label: string, Icon: typeof Activity, count?: number, short = label) => (
+    <button className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} onClick={() => setSection(id)}>
+      <Icon size={17} />
+      <span className="nav-label full">{label}</span>
+      <span className="nav-label short">{short}</span>
+      {count !== undefined && <span className="nav-count">{hasData ? count : '—'}</span>}
+    </button>
+  );
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand-lockup"><div className="brand-mark"><AudioWaveform size={21} strokeWidth={2.2} /></div><div><strong>flowgrid</strong><span>CONTROL PLANE</span></div></div>
-        <div className="workspace-switch"><div className="workspace-avatar">FG</div><div className="workspace-copy"><strong>Local workspace</strong><span>Development environment</span></div></div>
-        <div className="nav-caption">WORKSPACE</div>
-        <nav className="primary-nav">
-          <button className={section === 'overview' ? 'active' : ''} onClick={() => setSection('overview')}><Gauge size={17} />Overview</button>
-          <button className={section === 'tasks' ? 'active' : ''} onClick={() => setSection('tasks')}><ListTodo size={17} />Tasks <span className="nav-count">{hasData ? stats.total_tasks : '—'}</span></button>
-          <button className={section === 'workers' ? 'active' : ''} onClick={() => setSection('workers')}><Server size={17} />Workers <span className="nav-count">{hasData ? stats.active_workers : '—'}</span></button>
-        </nav>
-       <div className="nav-caption section-caption">OBSERVABILITY</div>
-<nav className="primary-nav">
-  <button className={section === 'health' ? 'active' : ''} onClick={() => setSection('health')}>
-    <Activity size={17} />Execution health
-  </button>
-  <button className={section === 'topology' ? 'active' : ''} onClick={() => setSection('topology')}>
-    <GitBranch size={17} />Queue topology
-  </button>
-</nav>
-        <div className="sidebar-bottom">
-          <div className="sidebar-status"><span className={`pulse-dot ${connected ? 'online' : 'offline'}`} /><div><strong>{connected ? 'API connected' : 'API disconnected'}</strong><span>{connected ? 'Polling every 5 seconds' : 'Waiting for backend'}</span></div></div>
+        <div className="brand">
+          <Logo />
+          <div><strong>FLOWGRID</strong><span>Task execution platform</span></div>
+        </div>
+
+        <div className="sidebar-nav">
+          <div className="nav-caption">Operate</div>
+          <nav className="primary-nav">
+            {navButton('overview', 'Overview', LayoutDashboard)}
+            {navButton('tasks', 'Tasks', ListTodo, stats.total_tasks)}
+            {navButton('workers', 'Workers', Cpu, stats.active_workers)}
+          </nav>
+          <div className="nav-caption">Observe</div>
+          <nav className="primary-nav">
+            {navButton('health', 'Execution health', Activity, undefined, 'Health')}
+            {navButton('topology', 'Queue topology', GitBranch, undefined, 'Topology')}
+          </nav>
+        </div>
+
+        <div className="sidebar-status">
+          <span className={`pulse-dot ${connected ? 'online' : 'offline'}`} />
+          <div>
+            <strong>{connected ? 'API connected' : 'API disconnected'}</strong>
+            <span>{connected ? `${stats.active_workers} worker${stats.active_workers === 1 ? '' : 's'} online` : 'Waiting for backend'}</span>
+          </div>
         </div>
       </aside>
 
       <main className="main-area">
-        <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><ChevronRight size={14} /><strong>{pageTitle}</strong></div><div className="topbar-right"><span className="environment-tag"><span />DEVELOPMENT</span><button className="icon-button" aria-label="Refresh data" onClick={() => void refresh()}><RefreshCw size={16} /></button></div></header>
-        <div className="content-wrap">
-          <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />DISTRIBUTED EXECUTION / 01</div><h1>{pageTitle}<span className="heading-period">.</span></h1><p>{pageDescription}</p></div><div className="heading-actions"><div className="updated-label"><span className={`pulse-dot ${connected ? 'online' : 'offline'}`} />{lastUpdated ? `Updated ${ago(lastUpdated.toISOString())}` : 'Awaiting data'}</div><button className="button-primary" onClick={() => setShowSubmit(true)}><Plus size={16} />New task</button></div></section>
+        <header className="topbar">
+          <div className="topbar-title">
+            <h1>{pages[section].title}</h1>
+            <p>{pages[section].description}</p>
+          </div>
+          <div className="topbar-actions">
+            <span className={`connection-chip ${connected ? 'online' : 'offline'}`} role="status">
+              <span className={`pulse-dot ${connected ? 'online' : 'offline'}`} />
+              {lastUpdated ? `${connected ? 'Live' : 'Stale'} · updated ${ago(lastUpdated.toISOString())}` : 'Awaiting data'}
+            </span>
+            <button className="icon-button" aria-label="Refresh data" title="Refresh data" onClick={() => { void refresh(); void refreshHealth(); }}>
+              <RefreshCw size={16} className={loading ? 'spin' : ''} />
+            </button>
+            <button className="button-primary" onClick={() => openSubmit()}><Plus size={16} />New task</button>
+          </div>
+        </header>
 
-          {error && <div className="connection-banner"><CircleAlert size={17} /><div><strong>Backend unavailable</strong><span>{error}. Start the Docker Compose stack or run the API locally to populate live data.</span></div><button onClick={() => void refresh()}><RefreshCw size={15} />Retry</button></div>}
+        <div className="content-wrap" key={section}>
+          {error && (
+            <div className="connection-banner" role="alert">
+              <CircleAlert size={18} />
+              <div><strong>Backend unavailable</strong><span>{error}. Start the Docker Compose stack or run the API locally to populate live data.</span></div>
+              <button className="button-secondary" onClick={() => void refresh()}><RefreshCw size={14} />Retry</button>
+            </div>
+          )}
 
-          {(section === 'overview' || section === 'tasks') && hasData && <section className="metric-grid">
-            <MetricCard label="Total tasks" value={stats.total_tasks} detail="All submitted workloads" icon={<Layers3 size={17} />} tone="blue" />
-            <MetricCard label="In progress" value={stats.running_tasks} detail={`${stats.pending_tasks} queued · ${stats.retrying_tasks} retrying`} icon={<Zap size={17} />} tone="violet" />
-            <MetricCard label="Completed" value={stats.completed_tasks} detail={stats.total_tasks ? `${Math.round(stats.completed_tasks / stats.total_tasks * 100)}% of all tasks` : 'No completed tasks yet'} icon={<CheckCircle2 size={17} />} tone="green" />
-            <MetricCard label="Failed" value={stats.failed_tasks} detail={`${stats.cancelled_tasks} cancelled`} icon={<CircleAlert size={17} />} tone="red" />
-            <MetricCard label="Active workers" value={stats.active_workers} detail="Heartbeat-confirmed workers" icon={<Cpu size={17} />} tone="cyan" />
-          </section>}
+          {(section === 'overview' || section === 'tasks') && !hasData && loading && <MetricSkeletons />}
 
-          {section === 'overview' && <div className="overview-grid">
-            <section className="panel task-panel"><div className="panel-heading"><div><div className="panel-kicker">LIVE FEED</div><h2>Recent tasks</h2><p>Latest workload activity across the queue.</p></div><button className="text-button" onClick={() => setSection('tasks')}>View all <ArrowUpRight size={14} /></button></div><TaskTable tasks={tasks.slice(0, 7)} onSelect={openTask} loading={loading} /></section>
-            <section className="panel workers-panel"><div className="panel-heading"><div><div className="panel-kicker">FLEET STATUS</div><h2>Worker processes</h2><p>Heartbeat-based availability.</p></div><button className="icon-button small" onClick={() => void refresh(true)}><RefreshCw size={14} /></button></div><WorkerList workers={sortedWorkers.slice(0, 5)} /><div className="panel-footer"><span>{workers.length} registered workers</span><button className="text-button" onClick={() => setSection('workers')}>View fleet <ArrowUpRight size={14} /></button></div></section>
-            <section className="panel queue-panel"><div className="panel-heading"><div><div className="panel-kicker">WORKLOAD BREAKDOWN</div><h2>Task distribution</h2><p>Current state of persisted tasks.</p></div><span className="live-tag">LIVE COUNTS</span></div><Distribution stats={stats} /></section>
-            <section className="panel quick-panel"><div className="panel-heading"><div><div className="panel-kicker">QUICK START</div><h2>Run a sample workload</h2><p>Submit a deterministic demo task to the queue.</p></div><div className="quick-icon"><TerminalSquare size={18} /></div></div><div className="sample-grid"><button onClick={() => { setTaskType('demo.echo'); setPayloadText('{\n  "message": "Hello from FLOWGRID"\n}'); setShowSubmit(true); }}><span className="sample-code">01</span><strong>Echo payload</strong><small>Return the input as output</small><ChevronRight size={15} /></button><button onClick={() => { setTaskType('demo.add'); setPayloadText('{\n  "a": 24,\n  "b": 18\n}'); setShowSubmit(true); }}><span className="sample-code">02</span><strong>Run calculation</strong><small>Execute a validated task</small><ChevronRight size={15} /></button><button onClick={() => { setTaskType('demo.fail_once'); setPayloadText('{}'); setMaxAttempts(3); setShowSubmit(true); }}><span className="sample-code">03</span><strong>Test retry flow</strong><small>Fail once, then succeed</small><ChevronRight size={15} /></button></div></section>
-          </div>}
+          {(section === 'overview' || section === 'tasks') && hasData && (
+            <section className="metric-grid">
+              <MetricCard label="Total tasks" value={stats.total_tasks} detail="All submitted work" icon={<Layers3 size={15} />} tone="total" share={stats.total_tasks ? 1 : 0} />
+              <MetricCard label="Pending" value={stats.pending_tasks} detail="Queued for a worker" icon={<Clock3 size={15} />} tone="pending" share={share(stats.pending_tasks)} />
+              <MetricCard label="Running" value={stats.running_tasks} detail={`${stats.retrying_tasks} waiting to retry`} icon={<Zap size={15} />} tone="running" share={share(stats.running_tasks)} />
+              <MetricCard label="Completed" value={stats.completed_tasks} detail={stats.total_tasks ? `${Math.round(share(stats.completed_tasks) * 100)}% of all tasks` : 'No completed tasks yet'} icon={<CheckCircle2 size={15} />} tone="completed" share={share(stats.completed_tasks)} />
+              <MetricCard label="Failed" value={stats.failed_tasks} detail={`${stats.cancelled_tasks} cancelled`} icon={<CircleAlert size={15} />} tone="failed" share={share(stats.failed_tasks)} />
+            </section>
+          )}
 
-          {section === 'tasks' && <section className="panel full-panel"><div className="panel-heading"><div><div className="panel-kicker">WORKLOAD REGISTRY</div><h2>{filter ? 'Filtered tasks' : 'All tasks'} <span className="heading-count">{matchingTasks}</span></h2><p>{matchingTasks > tasks.length ? `Showing the ${tasks.length} most recent. Search covers only these.` : 'Search task identifiers and filter by execution state.'}</p></div><div className="table-tools"><label className="search-box"><Search size={15} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search task or type..." /></label><label className="filter-box"><Filter size={14} /><select value={filter} onChange={e => setFilter(e.target.value)}><option value="">All statuses</option><option value="PENDING">Queued</option><option value="RUNNING">Running</option><option value="RETRYING">Retrying</option><option value="COMPLETED">Completed</option><option value="FAILED">Failed</option><option value="CANCELLED">Cancelled</option></select></label></div></div><TaskTable tasks={visibleTasks} onSelect={openTask} loading={loading} filtered={Boolean(filter || search)} /></section>}
+          {section === 'overview' && (
+            <>
+              {hasData && (
+                <section className="panel distribution-panel">
+                  <PanelHeading title="Task distribution" subtitle={`${stats.total_tasks.toLocaleString()} tasks by current state`} />
+                  <Distribution stats={stats} />
+                </section>
+              )}
+              <div className="overview-grid">
+                <section className="panel">
+                  <PanelHeading title="Recent tasks" subtitle="Newest first. Select a task to inspect it.">
+                    <button className="text-button" onClick={() => setSection('tasks')}>View all <ArrowRight size={14} /></button>
+                  </PanelHeading>
+                  <TaskTable tasks={tasks.slice(0, 8)} onSelect={openTask} loading={loading} compact />
+                </section>
+                <div className="side-column">
+                  <section className="panel">
+                    <PanelHeading title="Workers" subtitle={connected ? `${onlineWorkers} online · ${busyWorkers} busy` : 'Status unavailable'}>
+                      <button className="text-button" onClick={() => setSection('workers')}>View fleet <ArrowRight size={14} /></button>
+                    </PanelHeading>
+                    <WorkerList workers={sortedWorkers.slice(0, 4)} />
+                  </section>
+                  <section className="panel">
+                    <PanelHeading title="Run a sample" subtitle="Opens the form with an example filled in" />
+                    <div className="sample-grid">
+                      <button onClick={() => openSubmit('demo.add')}><span><strong>Successful task</strong><small>demo.add</small></span><ChevronRight size={16} /></button>
+                      <button onClick={() => openSubmit('demo.fail_once')}><span><strong>Retry, then succeed</strong><small>demo.fail_once</small></span><ChevronRight size={16} /></button>
+                      <button onClick={() => openSubmit('demo.fail')}><span><strong>Permanent failure</strong><small>demo.fail</small></span><ChevronRight size={16} /></button>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </>
+          )}
 
-          {section === 'workers' && <section className="panel full-panel"><div className="panel-heading"><div><div className="panel-kicker">EXECUTION FLEET</div><h2>Worker processes <span className="heading-count">{workers.length}</span></h2><p>Workers are considered online only while their heartbeat is fresh.</p></div><button className="button-secondary" onClick={() => void refresh()}><RefreshCw size={15} />Refresh fleet</button></div><WorkerList workers={sortedWorkers} expanded /></section>}
+          {section === 'tasks' && (
+            <section className="panel">
+              <PanelHeading
+                title={<>{filter ? 'Filtered tasks' : 'All tasks'} <span className="heading-count">{matchingTasks}</span></>}
+                subtitle={matchingTasks > tasks.length ? `Showing the ${tasks.length} most recent. Search covers only these.` : 'Search task identifiers and filter by execution state.'}
+              >
+                <div className="table-tools">
+                  <label className="search-box"><Search size={15} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search ID or type…" aria-label="Search tasks" /></label>
+                  <label className="filter-box">
+                    <Filter size={14} />
+                    <select value={filter} onChange={e => setFilter(e.target.value)} aria-label="Filter by status">
+                      <option value="">All statuses</option>
+                      <option value="PENDING">Queued</option>
+                      <option value="RUNNING">Running</option>
+                      <option value="RETRYING">Retrying</option>
+                      <option value="COMPLETED">Completed</option>
+                      <option value="FAILED">Failed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                    </select>
+                  </label>
+                </div>
+              </PanelHeading>
+              <TaskTable tasks={visibleTasks} onSelect={openTask} loading={loading} filtered={Boolean(filter || search)} />
+            </section>
+          )}
+
+          {section === 'workers' && (
+            <>
+              {hasData && (
+                <div className="summary-strip">
+                  <div><span>Online</span><strong>{connected ? onlineWorkers : '—'}</strong></div>
+                  <div><span>Executing now</span><strong>{connected ? busyWorkers : '—'}</strong></div>
+                  <div><span>Registered</span><strong>{workers.length}</strong></div>
+                  <div><span>Attempts processed</span><strong>{processedTotal.toLocaleString()}</strong></div>
+                </div>
+              )}
+              <section className="panel">
+                <PanelHeading title="Worker fleet" subtitle="A worker counts as online only while its heartbeat is fresh.">
+                  <button className="button-secondary" onClick={() => void refresh()}><RefreshCw size={14} />Refresh</button>
+                </PanelHeading>
+                <WorkerGrid workers={sortedWorkers} />
+              </section>
+            </>
+          )}
 
           {section === 'health' && (
-  <section className="panel full-panel">
-    <div className="panel-heading">
-      <div>
-        <div className="panel-kicker">SYSTEM OBSERVABILITY</div>
-        <h2>Execution health</h2>
-        <p>Live health checks for FLOWGRID services and infrastructure.</p>
-      </div>
-      <button className="button-secondary" onClick={() => void refreshHealth()}>
-        <RefreshCw size={15} />Refresh health
-      </button>
-    </div>
+            <>
+              <div className={`health-summary ${overall}`}>
+                <span className="health-summary-icon">{overall === 'healthy' ? <CheckCircle2 size={22} /> : <CircleAlert size={22} />}</span>
+                <div>
+                  <strong>{overall === 'healthy' ? 'All monitored services are healthy' : overall === 'unhealthy' ? 'A monitored service is unhealthy' : 'Health could not be confirmed'}</strong>
+                  <span>{healthyCount} of {monitored.length} checks passing. The dispatcher is not monitored.</span>
+                </div>
+                <button className="button-secondary" onClick={() => void refreshHealth()}><RefreshCw size={14} />Refresh health</button>
+              </div>
 
-    {healthError && <div className="error-banner">{healthError}</div>}
+              {healthError && <div className="error-banner" role="alert">{healthError}</div>}
 
-    <div className="health-grid">
-      <HealthCard
-        title="API service"
-        status={health === undefined ? 'Checking…' : health === null ? 'Unknown' : health.status === 'ok' ? 'Healthy' : 'Unhealthy'}
-        detail={health ? `${health.app} · ${health.environment}` : health === undefined ? 'Waiting for the health endpoint' : 'Health endpoint not responding'}
-        healthy={health ? health.status === 'ok' : null}
-      />
-      <HealthCard
-        title="PostgreSQL"
-        detail="Database readiness check"
-        {...dependencyState(readiness, 'postgres')}
-      />
-      <HealthCard
-        title="Redis"
-        detail="Redis connectivity check"
-        {...dependencyState(readiness, 'redis')}
-      />
-      <HealthCard
-        title="Dispatcher"
-        status="Not monitored"
-        detail="No dispatcher heartbeat or health endpoint is currently configured."
-        healthy={null}
-      />
-    </div>
+              <div className="health-grid">
+                <HealthCard
+                  title="API service"
+                  icon={<Server size={16} />}
+                  {...apiState}
+                  detail={health ? `${health.app} · ${health.environment}` : health === undefined ? 'Waiting for the health endpoint' : 'Health endpoint not responding'}
+                />
+                <HealthCard title="PostgreSQL" icon={<Database size={16} />} detail="Database readiness check" {...dependencyState(readiness, 'postgres')} />
+                <HealthCard title="Redis" icon={<Radio size={16} />} detail="Redis connectivity check" {...dependencyState(readiness, 'redis')} />
+                <HealthCard title="Dispatcher" icon={<Send size={16} />} status="Not monitored" detail="No dispatcher heartbeat or health endpoint is currently configured." healthy={null} unmonitored />
+              </div>
 
-    <div className="panel-heading health-subheading">
-      <div>
-        <div className="panel-kicker">WORKER HEARTBEATS</div>
-        <h2>Worker fleet</h2>
-        <p>Worker availability based on the latest recorded heartbeat.</p>
-      </div>
-    </div>
-    <WorkerList workers={sortedWorkers} expanded />
-  </section>
-)}
-{section === 'topology' && (
-  <section className="panel full-panel">
-    <div className="panel-heading">
-      <div>
-        <div className="panel-kicker">SYSTEM ARCHITECTURE</div>
-        <h2>Queue topology</h2>
-        <p>How a submitted workload travels through FLOWGRID.</p>
-      </div>
-    </div>
+              <section className="panel">
+                <PanelHeading title="Worker heartbeats" subtitle="Availability based on the latest recorded heartbeat." />
+                <WorkerGrid workers={sortedWorkers} />
+              </section>
+            </>
+          )}
 
-    <div className="topology-flow">
-      <div className="topology-node">
-        <span>01</span>
-        <strong>Frontend</strong>
-        <small>React control plane</small>
-      </div>
-      <div className="topology-connector">↓</div>
-      <div className="topology-node">
-        <span>02</span>
-        <strong>FastAPI</strong>
-        <small>Task submission API</small>
-      </div>
-      <div className="topology-connector">↓</div>
-      <div className="topology-node">
-        <span>03</span>
-        <strong>PostgreSQL</strong>
-        <small>Persistent tasks and transactional outbox</small>
-      </div>
-      <div className="topology-connector">↓</div>
-      <div className="topology-node">
-        <span>04</span>
-        <strong>Dispatcher</strong>
-        <small>Publishes committed outbox events</small>
-        <em>Live health not monitored</em>
-      </div>
-      <div className="topology-connector">↓</div>
-      <div className="topology-node">
-        <span>05</span>
-        <strong>Redis Streams</strong>
-        <small>Distributed task queue</small>
-      </div>
-      <div className="topology-connector">↓</div>
-      <div className="topology-node">
-        <span>06</span>
-        <strong>Workers</strong>
-        <small>Consume and execute tasks</small>
-      </div>
-    </div>
+          {section === 'topology' && (
+            <section className="panel">
+              <PanelHeading title="Execution pipeline" subtitle="The path of one task, from submission to result." />
+              <ol className="topology-flow">
+                {topology.map((node, index) => (
+                  <li className={`topology-node ${node.watch === 'Not monitored' ? 'unmonitored' : ''}`} key={node.name}>
+                    <span className="topology-icon"><node.icon size={18} /></span>
+                    <span className="topology-step">Step {index + 1}</span>
+                    <strong>{node.name}</strong>
+                    <small>{node.role}</small>
+                    {node.watch && <em>{node.watch}</em>}
+                  </li>
+                ))}
+              </ol>
+              <p className="topology-return"><Check size={15} />Workers write each outcome back to PostgreSQL. Retries re-enter the pipeline through a new, delayed outbox record.</p>
+              <div className="topology-note">
+                <strong>Monitoring boundary</strong>
+                <p>This diagram is static. API, PostgreSQL and Redis have live checks on the Execution health page, and workers report heartbeats. Dispatcher health is not instrumented, so its live state is not inferred from Redis availability.</p>
+              </div>
+            </section>
+          )}
 
-    <div className="topology-note">
-      <strong>Monitoring boundary</strong>
-      <p>API, PostgreSQL and Redis have live readiness checks. Workers expose heartbeat status. Dispatcher health is not currently instrumented, so its live state is not inferred from Redis availability.</p>
-    </div>
-  </section>
-)}
-<footer className="page-footer"><span><Command size={13} /> FLOWGRID <b>·</b> DISTRIBUTED TASK CONTROL PLANE</span><span>Metrics reflect persisted API data <b>·</b> Auto-refresh 5s</span></footer>
+          <footer className="page-footer">
+            <span>FLOWGRID · Distributed task execution</span>
+            <span>Metrics reflect persisted API data · Auto-refresh every 5s</span>
+          </footer>
         </div>
       </main>
 
-      {showSubmit && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowSubmit(false); }}><form className="modal submit-modal" onSubmit={submitTask}><div className="modal-head"><div><div className="panel-kicker">NEW WORKLOAD</div><h2>Submit a task</h2><p>Create a persisted task and enqueue it for a worker.</p></div><button type="button" className="icon-button" onClick={() => setShowSubmit(false)}><X size={17} /></button></div><label className="form-label">TASK TYPE<select value={taskType} onChange={e => setTaskType(e.target.value)}><option value="demo.echo">demo.echo — Echo payload</option><option value="demo.add">demo.add — Add numbers</option><option value="demo.delay">demo.delay — Delay execution</option><option value="demo.fail_once">demo.fail_once — Retry demonstration</option><option value="demo.fail">demo.fail — Controlled failure</option></select></label><label className="form-label">JSON PAYLOAD<textarea rows={7} spellCheck={false} value={payloadText} onChange={e => setPayloadText(e.target.value)} /></label><label className="form-label">MAXIMUM ATTEMPTS <div className="attempt-control"><input type="range" min="1" max="5" value={maxAttempts} onChange={e => setMaxAttempts(Number(e.target.value))} /><strong>{maxAttempts}</strong></div></label>{actionError && <div className="form-error"><CircleAlert size={15} />{actionError}</div>}<div className="modal-actions"><button type="button" className="button-secondary" onClick={() => setShowSubmit(false)}>Cancel</button><button className="button-primary" disabled={submitting}>{submitting ? <LoaderCircle className="spin" size={15} /> : <Zap size={15} />}{submitting ? 'Submitting...' : 'Submit task'}</button></div></form></div>}
+      {showSubmit && (
+        <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowSubmit(false); }}>
+          <form className="modal submit-modal" onSubmit={submitTask} role="dialog" aria-modal="true" aria-labelledby="submit-title">
+            <div className="modal-head">
+              <div><h2 id="submit-title">Submit a task</h2><p>It is saved to PostgreSQL and queued for a worker.</p></div>
+              <button type="button" className="icon-button" aria-label="Close" onClick={() => setShowSubmit(false)}><X size={16} /></button>
+            </div>
 
-      {selected && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setSelected(null); }}><section className="modal detail-modal"><div className="modal-head"><div><div className="panel-kicker">TASK INSPECTOR</div><h2>{selected.task_type}</h2><p className="mono muted">{selected.id}</p></div><button type="button" className="icon-button" onClick={() => setSelected(null)}><X size={17} /></button></div><div className="detail-status"><StatusPill status={selected.status} /><span className="mono muted">{shortId(selected.id)}</span><span className="detail-attempts">{selected.attempts}/{selected.max_attempts} attempts</span></div>{actionError && <div className="form-error"><CircleAlert size={15} />{actionError}</div>}<div className="detail-grid"><DetailItem label="CREATED" value={new Date(selected.created_at).toLocaleString()} /><DetailItem label="STARTED" value={selected.started_at ? new Date(selected.started_at).toLocaleString() : 'Not started'} /><DetailItem label="DURATION" value={duration(selected)} /><DetailItem label="COMPLETED" value={selected.completed_at ? new Date(selected.completed_at).toLocaleString() : '—'} /></div><div className="json-block"><div className="json-title"><FileJson2 size={14} /> INPUT PAYLOAD</div><pre>{JSON.stringify(selected.payload, null, 2)}</pre></div>{selected.result && <div className="json-block result-block"><div className="json-title"><Check size={14} /> RESULT</div><pre>{JSON.stringify(selected.result, null, 2)}</pre></div>}{selected.error_message && <div className="error-block"><div className="json-title"><CircleAlert size={14} /> LAST ERROR</div><p>{selected.error_message}</p></div>}<div className="attempt-section"><div className="attempt-heading"><strong>Execution attempts</strong><span>{detailLoading ? 'Loading...' : `${attempts.length} recorded`}</span></div>{attempts.length ? attempts.map(a => <div className="attempt-row" key={a.id}><span className="attempt-number">#{a.attempt_number}</span><span className="attempt-worker">{a.worker_id}</span><StatusPill status={a.status} /><span className="attempt-time">{ago(a.started_at)}</span>{a.error_message && <p className="attempt-error">{a.error_message}</p>}</div>) : <div className="attempt-empty">{detailLoading ? 'Loading execution history...' : 'No execution attempts recorded yet.'}</div>}</div><div className="modal-actions"><button className="button-secondary" onClick={() => setSelected(null)}>Close</button>{['PENDING', 'RETRYING', 'RUNNING'].includes(selected.status) && <button className="button-danger" onClick={() => void cancelSelected()}><X size={14} />Request cancellation</button>}</div></section></div>}
+            <fieldset className="type-picker">
+              <legend>Task type</legend>
+              {taskTypes.map(type => (
+                <label key={type.id} className={taskType === type.id ? 'selected' : ''}>
+                  <input type="radio" name="task-type" value={type.id} checked={taskType === type.id} onChange={() => setTaskType(type.id)} />
+                  <strong>{type.id}</strong>
+                  <span>{type.summary}</span>
+                </label>
+              ))}
+            </fieldset>
+
+            <div className="field-head">
+              <label htmlFor="payload">JSON payload</label>
+              <button type="button" className="text-button" onClick={() => { setPayloadText(chosenType.example); setActionError(''); }}>Use example for {chosenType.id}</button>
+            </div>
+            <textarea id="payload" rows={6} spellCheck={false} value={payloadText} onChange={e => setPayloadText(e.target.value)} aria-invalid={Boolean(liveProblem)} />
+            <div className={`field-hint ${liveProblem ? 'invalid' : 'valid'}`}>
+              {liveProblem ? <><CircleAlert size={13} />Not a valid JSON object yet</> : <><Check size={13} />Valid JSON object</>}
+            </div>
+
+            <div className="field-head"><label htmlFor="attempts">Maximum attempts</label></div>
+            <div className="attempt-control">
+              <input id="attempts" type="range" min="1" max="5" value={maxAttempts} onChange={e => setMaxAttempts(Number(e.target.value))} />
+              <strong>{maxAttempts}</strong>
+            </div>
+
+            {actionError && <div className="form-error" role="alert"><CircleAlert size={15} />{actionError}</div>}
+
+            <div className="modal-actions">
+              <button type="button" className="button-secondary" onClick={() => setShowSubmit(false)}>Cancel</button>
+              <button className="button-primary" disabled={submitting}>
+                {submitting ? <LoaderCircle className="spin" size={15} /> : <Zap size={15} />}
+                {submitting ? 'Submitting…' : 'Submit task'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {selected && (
+        <div className="modal-backdrop drawer" onMouseDown={e => { if (e.target === e.currentTarget) setSelected(null); }}>
+          <section className="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+            <div className="modal-head">
+              <div><h2 id="detail-title">{selected.task_type}</h2><p className="mono">{selected.id}</p></div>
+              <button type="button" className="icon-button" aria-label="Close" onClick={() => setSelected(null)}><X size={16} /></button>
+            </div>
+            <div className="detail-status">
+              <StatusPill status={selected.status} />
+              <span className="mono">{shortId(selected.id)}</span>
+              <span className="detail-attempts">{selected.attempts}/{selected.max_attempts} attempts</span>
+            </div>
+            {actionError && <div className="form-error" role="alert"><CircleAlert size={15} />{actionError}</div>}
+            <div className="detail-grid">
+              <DetailItem label="Created" value={new Date(selected.created_at).toLocaleString()} />
+              <DetailItem label="Started" value={selected.started_at ? new Date(selected.started_at).toLocaleString() : 'Not started'} />
+              <DetailItem label="Duration" value={duration(selected)} />
+              <DetailItem label="Completed" value={selected.completed_at ? new Date(selected.completed_at).toLocaleString() : '—'} />
+            </div>
+            <div className="json-block">
+              <div className="json-title"><FileJson2 size={14} />Input payload</div>
+              <pre>{JSON.stringify(selected.payload, null, 2)}</pre>
+            </div>
+            {selected.result && (
+              <div className="json-block result-block">
+                <div className="json-title"><Check size={14} />Result</div>
+                <pre>{JSON.stringify(selected.result, null, 2)}</pre>
+              </div>
+            )}
+            {selected.error_message && (
+              <div className="error-block">
+                <div className="json-title"><CircleAlert size={14} />Last error</div>
+                <p>{selected.error_message}</p>
+              </div>
+            )}
+            <div className="attempt-section">
+              <div className="attempt-heading"><strong>Execution attempts</strong><span>{detailLoading ? 'Loading…' : `${attempts.length} recorded`}</span></div>
+              {attempts.length ? (
+                <ol className="timeline">
+                  {attempts.map(a => (
+                    <li className={`attempt-row ${a.status.toLowerCase()}`} key={a.id}>
+                      <span className="attempt-number">#{a.attempt_number}</span>
+                      <span className="attempt-worker">{a.worker_id}</span>
+                      <StatusPill status={a.status} />
+                      <span className="attempt-time">{ago(a.started_at)}</span>
+                      {a.error_message && <p className="attempt-error">{a.error_message}</p>}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <div className="attempt-empty">{detailLoading ? 'Loading execution history…' : 'No execution attempts recorded yet.'}</div>
+              )}
+            </div>
+            <div className="modal-actions">
+              <button className="button-secondary" onClick={() => setSelected(null)}>Close</button>
+              {['PENDING', 'RETRYING', 'RUNNING'].includes(selected.status) && (
+                <button className="button-danger" onClick={() => void cancelSelected()}><X size={14} />Request cancellation</button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
-
-function MetricCard({ label, value, detail, icon, tone }: { label: string; value: number; detail: string; icon: ReactNode; tone: string }) {
-  return <div className={`metric-card ${tone}`}><div className="metric-top"><span>{label}</span><div className="metric-icon">{icon}</div></div><div className="metric-value">{value.toLocaleString()}</div><div className="metric-detail">{detail}</div><div className="metric-accent" /></div>;
-}
-function HealthCard({ title, status, detail, healthy }: {
-  title: string;
-  status: string;
-  detail: string;
-  healthy: boolean | null;
-}) {
-  const tone = healthy === true ? 'healthy' : healthy === false ? 'unhealthy' : 'unknown';
-
-  return (
-    <div className={`health-card ${tone}`}>
-      <div className="health-card-top">
-        <span>{title}</span>
-        <span className="health-indicator" />
-      </div>
-      <strong>{status}</strong>
-      <p>{detail}</p>
-    </div>
-  );
-}
-
-function TaskTable({ tasks, onSelect, loading, filtered = false }: { tasks: Task[]; onSelect: (task: Task) => void; loading: boolean; filtered?: boolean }) {
-  if (loading && tasks.length === 0) return <div className="table-empty"><LoaderCircle className="spin" size={19} />Loading task data…</div>;
-  if (tasks.length === 0 && filtered) return <div className="table-empty"><strong>No matching tasks</strong><span>Change the search text or status filter.</span></div>;
-  if (tasks.length === 0) return <div className="table-empty"><div className="empty-icon"><ListTodo size={20} /></div><strong>No tasks yet</strong><span>Submit a sample workload to see it move through the queue.</span></div>;
-  return <div className="table-scroll"><table className="task-table"><thead><tr><th>TASK</th><th>TYPE</th><th>STATUS</th><th>ATTEMPTS</th><th>CREATED</th><th /></tr></thead><tbody>{tasks.map(task => <tr key={task.id} onClick={() => onSelect(task)}><td><div className="task-id"><span className="task-type-icon"><TerminalSquare size={14} /></span><div><strong>{shortId(task.id)}</strong><small>{task.task_type}</small></div></div></td><td><span className="type-code">{task.task_type}</span></td><td><StatusPill status={task.status} /></td><td><span className="attempt-count">{task.attempts}<span> / {task.max_attempts}</span></span></td><td className="time-cell">{ago(task.created_at)}</td><td><ChevronRight size={15} className="row-arrow" /></td></tr>)}</tbody></table></div>;
-}
-
-function WorkerList({ workers, expanded = false }: { workers: Worker[]; expanded?: boolean }) {
-  if (!workers.length) return <div className="worker-empty"><div className="worker-empty-icon"><Cpu size={20} /></div><strong>No workers detected</strong><span>Start the FLOWGRID worker service to register its heartbeat.</span></div>;
-  return <div className="worker-list">{workers.map(worker => <div className={`worker-row ${expanded ? 'expanded' : ''}`} key={worker.worker_id}><div className={`worker-avatar ${worker.status.toLowerCase()}`}><Cpu size={16} /></div><div className="worker-info"><strong>{worker.worker_id}</strong><span>{worker.hostname}{expanded ? ` · ${worker.processed_tasks} processed` : ''}</span></div><div className="worker-current">{worker.current_task_id ? <><span>EXECUTING</span><code>{shortId(worker.current_task_id)}</code></> : <span className="idle-label">{worker.status === 'ONLINE' ? 'IDLE' : '—'}</span>}</div><div className={`worker-state ${worker.status.toLowerCase()}`}><i />{worker.status}</div><span className="worker-heartbeat">{ago(worker.last_heartbeat_at)}</span></div>)}</div>;
-}
-
-function Distribution({ stats }: { stats: Stats }) {
-  const rows = [
-    { label: 'Completed', value: stats.completed_tasks, color: 'green' },
-    { label: 'Queued', value: stats.pending_tasks, color: 'blue' },
-    { label: 'Running', value: stats.running_tasks, color: 'violet' },
-    { label: 'Retrying', value: stats.retrying_tasks, color: 'amber' },
-    { label: 'Failed', value: stats.failed_tasks, color: 'red' },
-    { label: 'Cancelled', value: stats.cancelled_tasks, color: 'grey' },
-  ];
-  const total = Math.max(1, stats.total_tasks);
-  return <div className="distribution"><div className="distribution-total"><strong>{stats.total_tasks}</strong><span>tasks currently recorded</span></div><div className="distribution-bar">{rows.map(row => <i key={row.label} className={row.color} style={{ width: `${row.value / total * 100}%` }} />)}</div><div className="distribution-legend">{rows.map(row => <div key={row.label}><span className={`legend-dot ${row.color}`} />{row.label}<strong>{row.value}</strong></div>)}</div></div>;
-}
-
-function DetailItem({ label, value }: { label: string; value: string }) { return <div className="detail-item"><span>{label}</span><strong>{value}</strong></div>; }
 
 export default App;
