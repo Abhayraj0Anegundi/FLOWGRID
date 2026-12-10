@@ -13,7 +13,7 @@ from uuid import UUID
 if TYPE_CHECKING:
     from redis import Redis
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -29,6 +29,8 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("flowgrid.worker")
+
+CLAIMABLE_STATUSES = (TaskStatus.PENDING.value, TaskStatus.RETRYING.value)
 
 
 def ensure_consumer_group(redis_client: "Redis") -> None:
@@ -142,6 +144,24 @@ def recover_expired_tasks(session: Session) -> int:
     return recovered
 
 
+def find_retries_not_yet_due(session: Session, task_id: UUID) -> set[str]:
+    """Return the outbox ids of this task's retries that are still in the future.
+
+    Due time is compared using the database clock. published_at is deliberately
+    ignored: publishing a retry does not make it due.
+    """
+
+    return {
+        str(outbox_id)
+        for outbox_id in session.scalars(
+            select(OutboxMessage.id).where(
+                OutboxMessage.task_id == task_id,
+                OutboxMessage.available_at > func.now(),
+            )
+        )
+    }
+
+
 def process_message(
     session: Session,
     redis_client: "Redis",
@@ -169,24 +189,51 @@ def process_message(
         select(Task)
         .where(
             Task.id == task_id,
-            Task.status.in_(
-                [
-                    TaskStatus.PENDING.value,
-                    TaskStatus.RETRYING.value,
-                ]
-            ),
+            Task.status.in_(CLAIMABLE_STATUSES),
         )
         .with_for_update(skip_locked=True)
     )
 
     if task is None:
+        # Either the task is not claimable, or another transaction has its row
+        # locked. In the second case leave the message pending: it may be the
+        # only delivery of a due retry, and XAUTOCLAIM will redeliver it.
+        status = session.scalar(select(Task.status).where(Task.id == task_id))
         session.rollback()
-        redis_client.xack(
-            settings.queue_stream,
-            settings.queue_group,
-            message_id,
-        )
+
+        if status not in CLAIMABLE_STATUSES:
+            redis_client.xack(
+                settings.queue_stream,
+                settings.queue_group,
+                message_id,
+            )
+
         return False
+
+    if task.status == TaskStatus.RETRYING.value:
+        # A separate query after taking the lock, so it sees the outbox row that
+        # was committed together with the RETRYING status.
+        not_yet_due = find_retries_not_yet_due(session, task_id)
+
+        if not_yet_due:
+            session.rollback()
+
+            # If this message is the scheduled retry itself, leave it pending so
+            # XAUTOCLAIM redelivers it later. Any other message is an old one and
+            # can be discarded, because the retry has its own outbox record.
+            if fields.get("outbox_id") not in not_yet_due:
+                redis_client.xack(
+                    settings.queue_stream,
+                    settings.queue_group,
+                    message_id,
+                )
+
+            logger.info(
+                "Not running task %s from message %s: its retry is not due yet",
+                task_id,
+                message_id,
+            )
+            return False
 
     task.status = TaskStatus.RUNNING.value
     task.attempts += 1
