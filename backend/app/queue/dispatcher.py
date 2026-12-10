@@ -1,5 +1,7 @@
 """Publish committed PostgreSQL outbox records to Redis Streams."""
 import logging
+import signal
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -14,6 +16,7 @@ from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.models import OutboxMessage
 from app.queue.redis_client import get_redis
+from app.services.dispatcher_health import record_heartbeat, record_stop
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("flowgrid.dispatcher")
@@ -52,20 +55,65 @@ def dispatch_batch(session: Session, redis_client: "Redis", batch_size: int = 50
     return published
 
 
-def run_forever() -> None:
+def send_heartbeat(factory, redis_client: "Redis") -> bool:
+    """Report healthy only if both services the dispatcher needs are reachable."""
+    try:
+        redis_client.ping()
+        with factory() as session:
+            record_heartbeat(session)
+        return True
+    except Exception:
+        logger.exception("Dispatcher heartbeat failed")
+        return False
+
+
+def mark_stopped(factory) -> None:
+    try:
+        with factory() as session:
+            record_stop(session)
+    except Exception:
+        # The last heartbeat will still go stale on its own.
+        logger.exception("Could not record that the dispatcher stopped")
+
+
+def run_forever(stop: threading.Event | None = None) -> None:
+    stop = stop or threading.Event()
+    settings = get_settings()
     redis_client = get_redis()
     factory = get_session_factory()
-    logger.info("Dispatcher started for stream %s", get_settings().queue_stream)
-    while True:
+    interval = settings.dispatcher_heartbeat_seconds
+    logger.info("Dispatcher started for stream %s", settings.queue_stream)
+    if interval:
+        # A heartbeat left by a previous run says nothing about this one.
+        mark_stopped(factory)
+
+    next_heartbeat = 0.0
+    while not stop.is_set():
         try:
             with factory() as session:
                 count = dispatch_batch(session, redis_client)
             if count:
                 logger.info("Published %s task message(s)", count)
+            # Sent only after a successful pass, so a failing or stuck loop goes stale.
+            if interval and time.monotonic() >= next_heartbeat:
+                if send_heartbeat(factory, redis_client):
+                    next_heartbeat = time.monotonic() + interval
         except Exception:
             logger.exception("Dispatcher loop failed")
-        time.sleep(1)
+        stop.wait(1)
+
+    if interval:
+        mark_stopped(factory)
+    logger.info("Dispatcher stopped")
+
+
+def main() -> None:
+    stop = threading.Event()
+    # Finish the current batch, then record the shutdown.
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: stop.set())
+    run_forever(stop)
 
 
 if __name__ == "__main__":
-    run_forever()
+    main()

@@ -68,7 +68,7 @@ docker compose up -d worker
 - PostgreSQL is the source of truth. Redis only carries task IDs.
 - The outbox means a crash between saving and queueing cannot lose a task.
 - Delivery is **at-least-once, not exactly-once**. A handler can run twice, so external side effects need to be idempotent. Row locks stop two attempts from both writing a result.
-- Known gaps: no handler timeout, no dispatcher health check, no authentication. See [Limitations](../README.md#limitations).
+- Known gaps: no handler timeout, no alerting, no authentication. See [Limitations](../README.md#limitations).
 
 ## Afterwards
 

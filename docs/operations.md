@@ -26,3 +26,7 @@ Each worker derives a unique runtime ID from container hostname and process ID w
 ## Environment variables
 
 The primary settings are documented in `.env.example` and `backend/.env.example`. Important worker settings include `WORKER_LEASE_SECONDS` and `RETRY_BASE_SECONDS`.
+
+## Dispatcher health
+
+Shown on the dashboard's Execution health and Queue topology pages, and at `GET /api/v1/dispatcher`. If it is unhealthy, check `docker compose ps dispatcher` and `docker compose logs dispatcher`. `DISPATCHER_HEARTBEAT_SECONDS` (default 5) sets the heartbeat interval.

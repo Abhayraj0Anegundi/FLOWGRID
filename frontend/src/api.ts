@@ -68,6 +68,13 @@ export interface ReadinessResult {
   httpStatus: number;
 }
 
+export interface DispatcherHealth {
+  status: 'healthy' | 'unhealthy' | 'not_monitored';
+  detail: string;
+  last_heartbeat_at: string | null;
+  stale_after_seconds: number | null;
+}
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -134,6 +141,20 @@ async function getReadiness(signal?: AbortSignal): Promise<ReadinessResult> {
   throw new Error(`Readiness check failed (${response.status})`);
 }
 
+async function getDispatcher(signal?: AbortSignal): Promise<DispatcherHealth> {
+  const body = await request<unknown>('/api/v1/dispatcher', { signal });
+
+  if (
+    !isObject(body) ||
+    (body.status !== 'healthy' && body.status !== 'unhealthy' && body.status !== 'not_monitored') ||
+    typeof body.detail !== 'string'
+  ) {
+    throw new Error('Dispatcher check returned an unexpected response');
+  }
+
+  return body as unknown as DispatcherHealth;
+}
+
 export const api = {
   stats: () => request<Stats>('/api/v1/stats'),
   tasks: (status = '') => request<TaskList>(`/api/v1/tasks?limit=40${status ? `&status=${status}` : ''}`),
@@ -143,6 +164,7 @@ export const api = {
 
   health: getHealth,
   readiness: getReadiness,
+  dispatcher: getDispatcher,
 
   createTask: (task_type: string, payload: Record<string, unknown>, max_attempts = 3) =>
     request<Task>('/api/v1/tasks', {

@@ -12,14 +12,14 @@ It is a local-development project, **not a production-ready service**. See [Limi
 
 - **Design:** PostgreSQL holds all task state; Redis Streams only carries task IDs; a transactional outbox connects the two. See [Architecture](#architecture).
 - **Reliability work:** three concurrency and recovery bugs found, reproduced with tests and fixed. See [Reliability and failure handling](#reliability-and-failure-handling).
-- **Evidence:** 82 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
+- **Evidence:** 98 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
 - **Try it:** `docker compose up --build -d`, then open <http://localhost:8081>. A guided walkthrough is in [docs/demo.md](docs/demo.md).
 
 ![FLOWGRID dashboard showing task counts, recent tasks and two online workers](docs/images/dashboard-overview.png)
 
 | A retried task and its attempt history | Dependency and worker health |
 |---|---|
-| ![Task inspector showing a failed first attempt followed by a successful retry](docs/images/task-retry.png) | ![Execution health page with API, PostgreSQL and Redis healthy](docs/images/execution-health.png) |
+| ![Task inspector showing a failed first attempt followed by a successful retry](docs/images/task-retry.png) | ![Execution health page with API, PostgreSQL, Redis and the dispatcher healthy](docs/images/execution-health.png) |
 
 ## Contents
 
@@ -234,8 +234,8 @@ More detail: [docs/api.md](docs/api.md).
 
 [GitHub Actions](.github/workflows/backend-tests.yml) runs on pushes and pull requests to `main` or `master`, and on manual dispatch. It has two jobs:
 
-- **Backend tests:** starts a disposable PostgreSQL 16 service, then runs the complete suite (50 tests on SQLite or fakes, 32 on PostgreSQL). It fails if the PostgreSQL tests would be skipped.
-- **Frontend:** installs from the lockfile, type-checks and builds the dashboard.
+- **Backend tests:** starts a disposable PostgreSQL 16 service, then runs the complete suite (66 tests on SQLite or fakes, 32 on PostgreSQL). It fails if the PostgreSQL tests would be skipped.
+- **Frontend:** installs from the lockfile, type-checks and builds the dashboard, and runs the dispatcher status tests.
 
 Current status is on the [Actions page](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/workflows/backend-tests.yml). CI uses a fake Redis and runs no browser tests.
 
@@ -254,6 +254,8 @@ Run by hand on 11 December 2026 against the full Docker Compose stack, with real
 | Redis, PostgreSQL or dispatcher stopped, then restarted | tasks completed after recovery |
 | Heartbeat and lease renewal | passed |
 | Dashboard in a headless browser, including offline behaviour | 23 of 23 checks passed |
+
+Dispatcher monitoring was added afterwards and checked the same day: 98 backend and 11 frontend tests passed, and in the running stack a killed dispatcher showed as unhealthy 16 seconds later, then healthy again after a restart.
 
 No automated test in the repository uses a real Redis or drives the dashboard. Full record, including what has not been verified: [docs/verification.md](docs/verification.md).
 
@@ -306,7 +308,8 @@ python flowgrid_smoke_test.py
 
 **Operations**
 
-- The dispatcher has no heartbeat or health check. If it stops, newly submitted tasks remain `PENDING` and tasks awaiting a scheduled retry remain `RETRYING`. The dashboard does not identify the dispatcher as the cause.
+- The dashboard reports a stopped dispatcher, but nothing alerts anyone or restarts a stuck one. While it is down, newly submitted tasks remain `PENDING` and tasks awaiting a scheduled retry remain `RETRYING`.
+- Dispatcher health assumes one dispatcher: there is a single heartbeat record, so with several, one healthy instance would hide a failed one.
 - If Redis loses a message after it has been published, nothing publishes it again, and the task stays `PENDING` or `RETRYING`. Lease recovery only looks at `RUNNING` tasks.
 - No database query timeouts. A PostgreSQL server that is stopped is handled, but one that accepts connections and stops responding could block requests and workers.
 - Lease expiry and retry times are set from each process's clock, so significant clock differences between machines would affect them.
@@ -323,7 +326,7 @@ python flowgrid_smoke_test.py
 - Fixes do not repair records written before them.
 - The dashboard shows only the 40 most recent tasks.
 - `demo.delay` is capped at 10 seconds, well under the 60-second lease, so the demo tasks cannot show a lease being renewed.
-- The frontend has no automated tests.
+- The only frontend tests cover the dispatcher status (`npm test`).
 - Python dependencies are given as version ranges, not locked.
 
 ## Project structure

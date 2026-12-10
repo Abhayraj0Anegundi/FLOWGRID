@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     queue_stream: str = "flowgrid:tasks"
     queue_group: str = "flowgrid-workers"
     worker_name: str = "local-worker"
+    # 0 turns dispatcher monitoring off.
+    dispatcher_heartbeat_seconds: int = Field(default=5, ge=0, le=120)
     worker_heartbeat_seconds: int = Field(default=10, ge=2, le=120)
     worker_lease_seconds: int = Field(default=60, ge=10, le=3600)
     retry_base_seconds: int = Field(default=3, ge=1, le=300)

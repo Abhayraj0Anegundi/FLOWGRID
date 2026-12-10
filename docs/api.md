@@ -45,3 +45,15 @@ Pending/retrying tasks are marked cancelled. Running tasks receive a cooperative
 - `GET /api/v1/workers`: worker registry.
 - `GET /health`: liveness only.
 - `GET /ready`: checks PostgreSQL and Redis connectivity.
+- `GET /api/v1/dispatcher`: dispatcher health, judged from its heartbeat. Always returns `200`:
+
+```json
+{
+  "status": "healthy",
+  "detail": "Recent heartbeat received",
+  "last_heartbeat_at": "2026-12-11T10:15:30Z",
+  "stale_after_seconds": 15
+}
+```
+
+`status` is `healthy`, `unhealthy` (heartbeat missing, stale, unreadable, or the dispatcher has shut down) or `not_monitored` (`DISPATCHER_HEARTBEAT_SECONDS=0`).

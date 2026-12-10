@@ -3,7 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import attempts, health, ready, stats, tasks
+from app.api.routes import attempts, dispatcher, health, ready, stats, tasks
 from app.core.config import get_settings
 
 
@@ -35,6 +35,7 @@ def create_app() -> FastAPI:
     app.include_router(tasks.router)
     app.include_router(attempts.router)
     app.include_router(stats.router)
+    app.include_router(dispatcher.router)
     return app
 
 

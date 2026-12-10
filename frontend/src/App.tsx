@@ -4,12 +4,13 @@ import {
   FileJson2, GitBranch, Globe, LayoutDashboard, Layers3, ListTodo, LoaderCircle, MessageSquare, Plus,
   Radio, RefreshCw, RotateCcw, Search, Send, Server, Timer, X, XOctagon, Zap,
 } from 'lucide-react';
-import { api, type Attempt, type HealthResponse, type ReadinessResult, type Stats, type Task, type Worker } from './api';
+import { api, type Attempt, type DispatcherHealth, type HealthResponse, type ReadinessResult, type Stats, type Task, type Worker } from './api';
 import {
   DetailItem, HealthCard, Logo, MetricCard, MetricSkeletons, PanelHeading, StatusPill,
   TaskTable, WorkerGrid, WorkerList, ago, duration, shortId,
 } from './components';
 import { ExecutionCore, HistoryStrip, StatusLegend } from './visuals';
+import { DispatcherCard, DispatcherStatus, dispatcherView } from './dispatcher';
 
 type Section = 'overview' | 'tasks' | 'workers' | 'health' | 'topology';
 
@@ -37,7 +38,7 @@ const topology = [
   { name: 'Dashboard', role: 'Submits a task over HTTP', icon: Globe, watch: '' },
   { name: 'FastAPI', role: 'Validates the request', icon: Server, watch: 'Health check' },
   { name: 'PostgreSQL · Outbox', role: 'Saves task and outbox record in one transaction', icon: Database, watch: 'Readiness check' },
-  { name: 'Dispatcher', role: 'Publishes committed outbox records', icon: Send, watch: 'Not monitored', caption: 'Health endpoint not configured' },
+  { name: 'Dispatcher', role: 'Publishes committed outbox records', icon: Send, watch: '' }, // status is live, see DispatcherStatus
   { name: 'Redis Streams', role: 'Delivers task IDs to the consumer group', icon: Radio, watch: 'Readiness check' },
   { name: 'Workers', role: 'Claim, execute and record the task', icon: Cpu, watch: 'Heartbeats' },
 ];
@@ -80,6 +81,7 @@ function App() {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [health, setHealth] = useState<HealthResponse | null | undefined>(undefined);
   const [readiness, setReadiness] = useState<ReadinessResult | null | undefined>(undefined);
+  const [dispatcher, setDispatcher] = useState<DispatcherHealth | null | undefined>(undefined);
   const [healthError, setHealthError] = useState('');
   const healthRequest = useRef<AbortController | null>(null);
   const [filter, setFilter] = useState('');
@@ -125,9 +127,10 @@ function App() {
     healthRequest.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
 
-    const [healthResult, readinessResult] = await Promise.allSettled([
+    const [healthResult, readinessResult, dispatcherResult] = await Promise.allSettled([
       api.health(controller.signal),
       api.readiness(controller.signal),
+      api.dispatcher(controller.signal),
     ]);
     window.clearTimeout(timeout);
 
@@ -149,6 +152,13 @@ function App() {
     } else {
       setReadiness(null);
       failures.push('Dependency readiness check failed.');
+    }
+
+    if (dispatcherResult.status === 'fulfilled') {
+      setDispatcher(dispatcherResult.value);
+    } else {
+      setDispatcher(null);
+      failures.push('Dispatcher monitoring check failed.');
     }
 
     setHealthError(failures.join(' '));
@@ -274,7 +284,12 @@ function App() {
     status: health === undefined ? 'Checking…' : health === null ? 'Unknown' : health.status === 'ok' ? 'Healthy' : 'Unhealthy',
     healthy: health ? health.status === 'ok' : null,
   };
-  const monitored = [apiState, dependencyState(readiness, 'postgres'), dependencyState(readiness, 'redis')];
+  const dispatcherState = dispatcherView(dispatcher);
+  const dispatcherMonitored = dispatcherState.state !== 'not_monitored';
+  const monitored = [
+    apiState, dependencyState(readiness, 'postgres'), dependencyState(readiness, 'redis'),
+    ...(dispatcherMonitored ? [dispatcherState] : []),
+  ];
   const healthyCount = monitored.filter(m => m.healthy === true).length;
   const anyUnhealthy = monitored.some(m => m.healthy === false);
   const overall = healthyCount === monitored.length ? 'healthy' : anyUnhealthy ? 'unhealthy' : 'unknown';
@@ -475,7 +490,7 @@ function App() {
                 </div>
                 <div>
                   <strong>{overall === 'healthy' ? 'All monitored services are healthy' : overall === 'unhealthy' ? 'A monitored service is unhealthy' : 'Health could not be confirmed'}</strong>
-                  <span>{healthyCount} of {monitored.length} checks passing. The dispatcher is not monitored.</span>
+                  <span>{healthyCount} of {monitored.length} checks passing.{dispatcherMonitored ? '' : ' The dispatcher is not monitored.'}</span>
                 </div>
                 <button className="button-ghost" onClick={() => void refreshHealth()}><RefreshCw size={14} />Refresh health</button>
               </div>
@@ -491,7 +506,7 @@ function App() {
                 />
                 <HealthCard title="PostgreSQL" icon={<Database size={20} />} detail="Database readiness check" {...dependencyState(readiness, 'postgres')} />
                 <HealthCard title="Redis" icon={<Radio size={20} />} detail="Redis connectivity check" {...dependencyState(readiness, 'redis')} />
-                <HealthCard title="Dispatcher" icon={<Send size={20} />} status="Not monitored" detail="Health endpoint not configured" healthy={null} unmonitored />
+                <DispatcherCard view={dispatcherState} />
               </div>
 
               <section className="panel">
@@ -506,12 +521,12 @@ function App() {
               <section className="panel pipeline">
                 <ol className="topology-flow">
                   {topology.map((node, index) => (
-                    <li className={`topology-node ${node.watch === 'Not monitored' ? 'unmonitored' : ''}`} key={node.name} style={{ ['--step' as string]: index }}>
+                    <li className="topology-node" key={node.name} style={{ ['--step' as string]: index }}>
                       <span className="topology-orb"><node.icon size={24} /></span>
                       <strong>{node.name}</strong>
                       <small>{node.role}</small>
                       {node.watch && <em>{node.watch}</em>}
-                      {node.caption && <span className="topology-caption">{node.caption}</span>}
+                      {node.name === 'Dispatcher' && <DispatcherStatus view={dispatcherState} />}
                     </li>
                   ))}
                 </ol>
@@ -526,7 +541,7 @@ function App() {
 
               <div className="topology-note">
                 <strong>Monitoring boundary</strong>
-                <p>This diagram is static; the motion only shows direction. API, PostgreSQL and Redis have live checks on the Execution health page, and workers report heartbeats. Dispatcher health is not instrumented, so its live state is not inferred from Redis availability.</p>
+                <p>The layout is static and the motion only shows direction. The Dispatcher badge is live, based on its heartbeat. API, PostgreSQL and Redis checks are on the Execution health page, and workers report their own heartbeats.</p>
               </div>
             </>
           )}

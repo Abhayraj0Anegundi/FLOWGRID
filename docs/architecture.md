@@ -84,6 +84,12 @@ Two separate mechanisms are involved.
 
 If a heartbeat and recovery reach the same task together, the row lock makes one wait. PostgreSQL then re-checks its condition against the committed row: a renewed lease is not recovered, and a recovered task is not renewed.
 
+## Dispatcher monitoring
+
+The dispatcher writes a heartbeat to the `service_heartbeats` table every 5 seconds (`DISPATCHER_HEARTBEAT_SECONDS`; 0 turns monitoring off). It does so only after a successful pass over the outbox and a successful Redis ping, so a dispatcher that is running but cannot do its job stops reporting.
+
+The API calls it healthy while the latest heartbeat is at most three intervals old (15 seconds). A crashed or stuck dispatcher therefore shows as unhealthy within about 15 seconds. On a normal shutdown (`SIGTERM`) it finishes its batch and records that it stopped, which shows immediately. On startup it marks any earlier heartbeat as stopped until its own first one succeeds.
+
 ## Infrastructure outages
 
 - **PostgreSQL unavailable.** The API stays up, `/ready` returns 503, and workers and the dispatcher log the error and retry.
