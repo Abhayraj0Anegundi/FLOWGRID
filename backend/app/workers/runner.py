@@ -290,8 +290,10 @@ def process_message(
 
         if task.status == TaskStatus.CANCELLED.value:
             task.lease_expires_at = None
-            attempt.status = TaskStatus.CANCELLED.value
-            attempt.completed_at = now
+            # A FAILED attempt was already closed by lease recovery; keep it.
+            if attempt.status != "FAILED":
+                attempt.status = TaskStatus.CANCELLED.value
+                attempt.completed_at = now
 
         elif is_current_attempt:
             task.result = result
@@ -341,8 +343,10 @@ def process_message(
         )
 
         if task is not None and task.status == TaskStatus.CANCELLED.value:
-            attempt.status = TaskStatus.CANCELLED.value
-            attempt.completed_at = now
+            # A FAILED attempt was already closed by lease recovery; keep it.
+            if attempt.status != "FAILED":
+                attempt.status = TaskStatus.CANCELLED.value
+                attempt.completed_at = now
 
         elif is_current_attempt:
             attempt.status = "FAILED"
