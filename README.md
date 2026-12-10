@@ -4,25 +4,34 @@
 
 **A distributed task execution platform built on FastAPI, PostgreSQL, Redis Streams and independent Python workers, with a React dashboard.**
 
+## [**Open the live demo →**](https://flowgrid-demo.onrender.com)
+
+It runs on Render's free plan, so **the first visit can take about a minute** while the server wakes up. There is no login and the data is shared, so please don't enter anything private. API documentation: <https://flowgrid-demo-api.onrender.com/docs>
+
 You submit a task over HTTP, and one of several worker processes runs it in the background. The hard part is everything that can go wrong in between: a service crashes between saving a task and queueing it, a message is delivered twice, a worker dies halfway through, or a user cancels a task at the instant it finishes. FLOWGRID is a study of how to keep task state correct through those cases.
 
-It is a local-development project, **not a production-ready service**. See [Limitations](#limitations).
+It is a portfolio project with a public demo, **not a production-ready service**. See [Limitations](#limitations).
 
 **In two minutes:**
 
 - **Design:** PostgreSQL holds all task state; Redis Streams only carries task IDs; a transactional outbox connects the two. See [Architecture](#architecture).
 - **Reliability work:** three concurrency and recovery bugs found, reproduced with tests and fixed. See [Reliability and failure handling](#reliability-and-failure-handling).
-- **Evidence:** 98 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
-- **Try it:** `docker compose up --build -d`, then open <http://localhost:8081>. A guided walkthrough is in [docs/demo.md](docs/demo.md).
+- **Evidence:** 108 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
+- **Try it:** in the [live demo](https://flowgrid-demo.onrender.com), press **New task** and pick `demo.fail_once` to watch a task fail and then succeed on retry. To run it yourself: `docker compose up --build -d`, then open <http://localhost:8081>. A guided walkthrough is in [docs/demo.md](docs/demo.md).
 
-![FLOWGRID dashboard showing task counts, recent tasks and two online workers](docs/images/dashboard-overview.png)
+![FLOWGRID dashboard showing a success rate, task counts and two idle workers](docs/images/dashboard-overview.png)
 
 | A retried task and its attempt history | Dependency and worker health |
 |---|---|
 | ![Task inspector showing a failed first attempt followed by a successful retry](docs/images/task-retry.png) | ![Execution health page with API, PostgreSQL, Redis and the dispatcher healthy](docs/images/execution-health.png) |
 
+![Queue topology page showing a task's path from the dashboard through FastAPI, PostgreSQL, the dispatcher and Redis Streams to the workers](docs/images/queue-topology.png)
+
+<sub>Screenshots taken from the live demo.</sub>
+
 ## Contents
 
+- [Live deployment](#live-deployment)
 - [Key capabilities](#key-capabilities)
 - [Architecture](#architecture)
 - [Engineering decisions](#engineering-decisions)
@@ -32,6 +41,38 @@ It is a local-development project, **not a production-ready service**. See [Limi
 - [Testing and verification](#testing-and-verification)
 - [Limitations](#limitations)
 - [Project structure](#project-structure)
+
+## Live deployment
+
+| Part | Address or service on Render |
+|---|---|
+| Dashboard | <https://flowgrid-demo.onrender.com> (static site) |
+| API | <https://flowgrid-demo-api.onrender.com> (web service) |
+| Dispatcher and 2 workers | separate processes in the same web service as the API |
+| Database | Render PostgreSQL, private network only |
+| Queue | Render Key Value (Valkey, Redis-compatible), private network only |
+
+```mermaid
+flowchart LR
+    Browser[Browser] --> Static["Static site<br/>React dashboard"]
+    Browser -->|HTTPS| API
+    subgraph Web["One web service (free plan)"]
+        API[FastAPI]
+        Dispatcher[Dispatcher]
+        Workers["2 workers"]
+    end
+    API --> PG[("PostgreSQL")]
+    Dispatcher --> PG
+    Dispatcher --> KV[("Valkey stream")]
+    KV --> Workers
+    Workers --> PG
+```
+
+Render has no free background workers, which is why the backend processes share one service. A second blueprint runs each as its own paid service. Setup and costs: [docs/deployment.md](docs/deployment.md).
+
+**Checked on the live site** (11 December 2026): API, PostgreSQL, Redis and dispatcher healthy; a task submitted from the dashboard completing; a retry succeeding on the second attempt; a permanent failure after 3 attempts; six parallel tasks shared between both workers; cross-origin requests accepted only from the dashboard; no database or queue addresses sent to the browser.
+
+**Not checked on the live site:** stopping or crashing the dispatcher or a worker (the free plan has no shell access; this was tested locally), load, and long-running stability. The paid blueprint passes Render's schema check but has never been deployed.
 
 ## Key capabilities
 
@@ -48,7 +89,7 @@ It is a local-development project, **not a production-ready service**. See [Limi
 | Heartbeats and leases | A running task holds a 60-second lease that its worker renews every 10 seconds |
 | Crash recovery | Tasks with expired leases are rescheduled, or failed if no attempts remain |
 | Cancellation | Safe against a worker claiming or finishing the task at the same moment |
-| Dashboard | Task submission and inspection, worker fleet, an execution health view (API, PostgreSQL, Redis) and a queue topology view (a static diagram of the pipeline) |
+| Dashboard | Task submission and inspection, worker fleet, an execution health view (API, PostgreSQL, Redis, dispatcher) and a queue topology view of the pipeline with live dispatcher status |
 
 Task types are a fixed allowlist of demo handlers (`demo.echo`, `demo.add`, `demo.delay`, `demo.fail_once`, `demo.fail`). The system does not run arbitrary user code.
 
@@ -149,6 +190,7 @@ The tests for B and C are in [`backend/tests/integration/`](backend/tests/integr
 | Frontend | React 18, TypeScript 5.7, Vite 6, served by Nginx 1.27 |
 | Tests | pytest 8 |
 | Infrastructure | Docker Compose, GitHub Actions |
+| Hosting | Render: static site, web service, PostgreSQL, Key Value |
 
 ## Local setup (Windows)
 
@@ -225,6 +267,7 @@ Vite serves the dashboard at <http://localhost:5173> and forwards API requests t
 | GET | `/api/v1/tasks/{task_id}/attempts` | Attempt history |
 | GET | `/api/v1/stats` | Task counts and active workers |
 | GET | `/api/v1/workers` | Worker registry and heartbeat status |
+| GET | `/api/v1/dispatcher` | Dispatcher heartbeat status |
 
 More detail: [docs/api.md](docs/api.md).
 
@@ -234,14 +277,14 @@ More detail: [docs/api.md](docs/api.md).
 
 [GitHub Actions](.github/workflows/backend-tests.yml) runs on pushes and pull requests to `main` or `master`, and on manual dispatch. It has two jobs:
 
-- **Backend tests:** starts a disposable PostgreSQL 16 service, then runs the complete suite (66 tests on SQLite or fakes, 32 on PostgreSQL). It fails if the PostgreSQL tests would be skipped.
-- **Frontend:** installs from the lockfile, type-checks and builds the dashboard, and runs the dispatcher status tests.
+- **Backend tests:** starts a disposable PostgreSQL 16 service, then runs the complete suite (76 tests on SQLite or fakes, 32 on PostgreSQL). It fails if the PostgreSQL tests would be skipped.
+- **Frontend:** installs from the lockfile, type-checks and builds the dashboard, and runs 16 tests of the dispatcher status and health check.
 
 Current status is on the [Actions page](https://github.com/Abhayraj0Anegundi/FLOWGRID/actions/workflows/backend-tests.yml). CI uses a fake Redis and runs no browser tests.
 
 ### Verified end to end
 
-Run by hand on 11 December 2026 against the full Docker Compose stack, with real PostgreSQL and Redis:
+For the live demo, see [Live deployment](#live-deployment). The checks below were run by hand on 11 December 2026 against the full Docker Compose stack on a local machine, with real PostgreSQL and Redis:
 
 | Check | Result |
 |---|---|
@@ -315,18 +358,24 @@ python flowgrid_smoke_test.py
 - Lease expiry and retry times are set from each process's clock, so significant clock differences between machines would affect them.
 - Outbox records, Redis Stream entries and old worker rows are never cleaned up.
 
+**The public demo**
+
+- The server sleeps after 15 minutes without traffic, and the dispatcher and workers sleep with it. Waking takes about a minute.
+- The free database expires 30 days after it was created, and the free queue keeps nothing across a restart, so a task that was waiting at that moment stays `PENDING`.
+- Anyone can submit, read and cancel tasks, including other visitors'. Only the built-in demo task types run.
+
 **Security and deployment**
 
-- No authentication, authorization, rate limiting or tenant isolation. Compose therefore publishes the API and dashboard on `127.0.0.1` only. **Do not expose them to a network you do not trust.**
+- No authentication, authorization or tenant isolation. The only protection is an optional limit on task submissions (60 per minute on the public demo, off by default). Compose publishes the API and dashboard on `127.0.0.1` only. **Do not run it where untrusted users could reach anything that matters.**
 - The database password in `.env.example` and `docker-compose.yml` is for local development only.
-- No TLS, backups, metrics export or high availability. No load testing has been done.
+- No backups, metrics export or high availability. The local stack has no TLS (the public demo gets HTTPS from Render). No load testing has been done.
 
 **Other**
 
 - Fixes do not repair records written before them.
 - The dashboard shows only the 40 most recent tasks.
 - `demo.delay` is capped at 10 seconds, well under the 60-second lease, so the demo tasks cannot show a lease being renewed.
-- The only frontend tests cover the dispatcher status (`npm test`).
+- The frontend tests cover only the dispatcher status and health check (`npm test`).
 - Python dependencies are given as version ranges, not locked.
 
 ## Project structure
@@ -348,6 +397,8 @@ FLOWGRID/
 ├── docs/                     Architecture, API, operations, demo, verification
 ├── .github/workflows/        CI
 ├── docker-compose.yml        Local stack
+├── render.yaml               Public deployment, free plan
+├── render.paid.yaml          Public deployment, one service per process
 ├── flowgrid_smoke_test.py    End-to-end check against a running stack
 └── Start-FLOWGRID.bat        Windows launcher (Stop-FLOWGRID.bat to stop)
 ```
@@ -357,5 +408,6 @@ FLOWGRID/
 - [Architecture notes](docs/architecture.md)
 - [API reference](docs/api.md)
 - [Local operations](docs/operations.md)
+- [Deploying to Render](docs/deployment.md)
 - [Demo script](docs/demo.md)
 - [Verification record](docs/verification.md)
