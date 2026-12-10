@@ -1,6 +1,6 @@
 # Suggested technical demo (3–5 minutes)
 
-1. Start the Compose stack and open the dashboard at `http://localhost:8080`.
+1. Start the Compose stack and open the dashboard at `http://localhost:8081`.
 2. Submit a `demo.add` task with `a=24`, `b=18`. Show the pending task, then refresh until it is completed with result `42`.
 3. Submit `demo.fail_once`. Open its task details and show the first failed attempt followed by a successful retry. Explain the delayed outbox record and attempt history.
 4. Submit `demo.fail` with three maximum attempts. Show the task eventually reaches `FAILED` and inspect its error/attempt history.

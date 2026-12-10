@@ -52,13 +52,13 @@ for /f "delims=" %%I in ('docker compose ps -a -q frontend 2^>nul') do (
   docker inspect --format "Name={{.Name}} Status={{.State.Status}} Running={{.State.Running}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}" %%I >>"%REPORT%" 2>&1
 )
 >>"%REPORT%" echo.
->>"%REPORT%" echo ==== Port 8080 check ====
-netstat -ano | findstr ":8080" >>"%REPORT%" 2>&1
+>>"%REPORT%" echo ==== Port 8081 check ====
+netstat -ano | findstr ":8081" >>"%REPORT%" 2>&1
 
 if "%START_RC%"=="0" (
   echo.
   echo Compose accepted the frontend start request. Checking dashboard...
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r=Invoke-WebRequest -Uri 'http://localhost:8080' -UseBasicParsing -TimeoutSec 5; Write-Host ('Dashboard HTTP status: ' + [int]$r.StatusCode) -ForegroundColor Green; Start-Process 'http://localhost:8080' } catch { Write-Host ('Dashboard not responding yet: ' + $_.Exception.Message) -ForegroundColor Yellow }"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r=Invoke-WebRequest -Uri 'http://localhost:8081' -UseBasicParsing -TimeoutSec 5; Write-Host ('Dashboard HTTP status: ' + [int]$r.StatusCode) -ForegroundColor Green; Start-Process 'http://localhost:8081' } catch { Write-Host ('Dashboard not responding yet: ' + $_.Exception.Message) -ForegroundColor Yellow }"
 ) else (
   echo.
   echo Frontend did not start. Its exact Docker error and logs were saved to the report.

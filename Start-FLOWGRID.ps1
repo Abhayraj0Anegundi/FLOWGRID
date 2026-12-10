@@ -105,7 +105,7 @@ try {
 
     Write-Step 'Startup summary'
     docker compose ps
-    Write-Host "`nDashboard:  http://localhost:8080" -ForegroundColor Green
+    Write-Host "`nDashboard:  http://localhost:8081" -ForegroundColor Green
     Write-Host 'API docs:   http://localhost:8000/docs' -ForegroundColor Green
     Write-Host 'Health:     http://localhost:8000/health' -ForegroundColor Green
     Write-Host 'Readiness:  http://localhost:8000/ready' -ForegroundColor Green
@@ -117,7 +117,7 @@ try {
         Write-Host 'The stack is ready, but the demo task did not complete with the expected result. Inspect worker/dispatcher logs using: docker compose logs --tail=100 worker dispatcher' -ForegroundColor Yellow
     }
 
-    Start-Process 'http://localhost:8080'
+    Start-Process 'http://localhost:8081'
     Write-Host "`nFLOWGRID is running. This window can stay open; press Enter to close it." -ForegroundColor Green
     [void](Read-Host)
 }
