@@ -90,36 +90,48 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function getReadiness(): Promise<ReadinessResult> {
-  try {
-    const response = await fetch(`${API_BASE}/ready`);
-    const body = await response.json();
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
 
-    if (response.ok) {
-      return {
-        status: 'ready',
-        postgres: body.postgres === 'ok' ? 'ok' : 'unknown',
-        redis: body.redis === 'ok' ? 'ok' : 'unknown',
-        httpStatus: response.status,
-      };
-    }
+function isCheck(value: unknown): value is 'ok' | 'error' {
+  return value === 'ok' || value === 'error';
+}
 
-    const checks = body.detail?.checks ?? {};
+async function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  const body = await request<unknown>('/health', { signal });
 
-    return {
-      status: response.status === 503 ? 'not_ready' : 'unavailable',
-      postgres: checks.postgres === 'ok' ? 'ok' : checks.postgres === 'error' ? 'error' : 'unknown',
-      redis: checks.redis === 'ok' ? 'ok' : checks.redis === 'error' ? 'error' : 'unknown',
-      httpStatus: response.status,
-    };
-  } catch {
-    return {
-      status: 'unavailable',
-      postgres: 'unknown',
-      redis: 'unknown',
-      httpStatus: 0,
-    };
+  if (
+    !isObject(body) ||
+    typeof body.status !== 'string' ||
+    typeof body.app !== 'string' ||
+    typeof body.environment !== 'string'
+  ) {
+    throw new Error('Health check returned an unexpected response');
   }
+
+  return { status: body.status, app: body.app, environment: body.environment };
+}
+
+async function getReadiness(signal?: AbortSignal): Promise<ReadinessResult> {
+  // Network errors, timeouts and non-JSON responses are left to the caller.
+  const response = await fetch(`${API_BASE}/ready`, { signal });
+  const body: unknown = await response.json();
+
+  if (response.ok && isObject(body) && body.status === 'ready' && body.postgres === 'ok' && body.redis === 'ok') {
+    return { status: 'ready', postgres: 'ok', redis: 'ok', httpStatus: response.status };
+  }
+
+  // A 503 that lists its checks is a real answer: it says which dependency is down.
+  if (response.status === 503 && isObject(body) && isObject(body.detail) && body.detail.status === 'not_ready' && isObject(body.detail.checks)) {
+    const { postgres, redis } = body.detail.checks;
+
+    if (isCheck(postgres) && isCheck(redis) && (postgres === 'error' || redis === 'error')) {
+      return { status: 'not_ready', postgres, redis, httpStatus: response.status };
+    }
+  }
+
+  throw new Error(`Readiness check failed (${response.status})`);
 }
 
 export const api = {
@@ -129,7 +141,7 @@ export const api = {
   workers: () => request<Worker[]>('/api/v1/workers'),
   attempts: (id: string) => request<Attempt[]>(`/api/v1/tasks/${id}/attempts`),
 
-  health: () => request<HealthResponse>('/health'),
+  health: getHealth,
   readiness: getReadiness,
 
   createTask: (task_type: string, payload: Record<string, unknown>, max_attempts = 3) =>
