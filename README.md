@@ -19,15 +19,13 @@ It is a portfolio project with a public demo, **not a production-ready service**
 - **Evidence:** 108 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
 - **Try it:** in the [live demo](https://flowgrid-demo.onrender.com), press **New task** and pick `demo.fail_once` to watch a task fail and then succeed on retry. To run it yourself: `docker compose up --build -d`, then open <http://localhost:8081>. A guided walkthrough is in [docs/demo.md](docs/demo.md).
 
-![FLOWGRID dashboard showing a success rate, task counts and two idle workers](docs/images/dashboard-overview.png)
+![FLOWGRID dashboard showing task status, success rate and worker activity](docs/images/dashboard-overview.png)
 
-| A retried task and its attempt history | Dependency and worker health |
+| Retry history | Execution health |
 |---|---|
-| ![Task inspector showing a failed first attempt followed by a successful retry](docs/images/task-retry.png) | ![Execution health page with API, PostgreSQL, Redis and the dispatcher healthy](docs/images/execution-health.png) |
+| ![Task inspector showing a failed attempt followed by a successful retry](docs/images/task-retry.png) | ![Execution health showing API, PostgreSQL, Redis and dispatcher status](docs/images/execution-health.png) |
 
-![Queue topology page showing a task's path from the dashboard through FastAPI, PostgreSQL, the dispatcher and Redis Streams to the workers](docs/images/queue-topology.png)
-
-<sub>Screenshots taken from the live demo.</sub>
+<sub>Live deployment screenshots. Architecture, queue topology and additional walkthroughs are documented below.</sub>
 
 ## Contents
 
