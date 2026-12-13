@@ -52,7 +52,11 @@ def get_task(task_id: UUID, session: Session = Depends(get_db)) -> Task:
 
 
 @router.post("/{task_id}/cancel", response_model=TaskRead)
-def request_cancel(task_id: UUID, session: Session = Depends(get_db)) -> Task:
+def request_cancel(
+    task_id: UUID,
+    session: Session = Depends(get_db),
+    _rate_limit: None = Depends(limit_submissions),
+) -> Task:
     task = cancel_task(session, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")

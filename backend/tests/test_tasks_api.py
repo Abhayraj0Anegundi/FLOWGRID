@@ -186,3 +186,28 @@ def test_cancel_is_not_overwritten_when_the_running_handler_then_fails(client, d
         assert session.get(Task, task_id).status == "CANCELLED"
         assert session.query(TaskAttempt).filter_by(task_id=task_id).one().status == "CANCELLED"
         assert session.query(OutboxMessage).filter_by(task_id=task_id).count() == 0
+
+
+
+def test_cancel_endpoint_obeys_public_mutation_rate_limit(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.api import rate_limit
+
+    rate_limit._recent.clear()
+    monkeypatch.setattr(
+        rate_limit,
+        "get_settings",
+        lambda: SimpleNamespace(submit_limit_per_minute=1),
+    )
+    try:
+        created = client.post(
+            "/api/v1/tasks",
+            json={"task_type": "demo.echo", "payload": {}},
+        )
+        assert created.status_code == 202
+
+        cancelled = client.post(f"/api/v1/tasks/{created.json()['id']}/cancel")
+        assert cancelled.status_code == 429
+        assert cancelled.headers["Retry-After"] == "60"
+    finally:
+        rate_limit._recent.clear()
