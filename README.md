@@ -364,7 +364,7 @@ python flowgrid_smoke_test.py
 
 **Security and deployment**
 
-- No authentication, authorization or tenant isolation. The only protection is an optional limit on task submissions (60 per minute on the public demo, off by default). Compose publishes the API and dashboard on `127.0.0.1` only. **Do not run it where untrusted users could reach anything that matters.**
+- No authentication, authorization or tenant isolation. The public demo applies a shared in-memory limit of 60 task mutations per minute per API process (submissions and cancellations); this is an abuse-control measure, not access control. Compose publishes the API and dashboard on `127.0.0.1` only. **Do not submit private data or run it where untrusted users could reach anything that matters.**
 - The database password in `.env.example` and `docker-compose.yml` is for local development only.
 - No backups, metrics export or high availability. The local stack has no TLS (the public demo gets HTTPS from Render). No load testing has been done.
 
