@@ -16,7 +16,7 @@ It is a portfolio project with a public demo, **not a production-ready service**
 
 - **Design:** PostgreSQL holds all task state; Redis Streams only carries task IDs; a transactional outbox connects the two. See [Architecture](#architecture).
 - **Reliability work:** three concurrency and recovery bugs found, reproduced with tests and fixed. See [Reliability and failure handling](#reliability-and-failure-handling).
-- **Evidence:** 108 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
+- **Evidence:** 111 backend tests, 32 of which run against a real PostgreSQL server to check concurrency and recovery, plus end-to-end failure testing of the running stack. See [Testing and verification](#testing-and-verification).
 - **Try it:** in the [live demo](https://flowgrid-demo.onrender.com), press **New task** and pick `demo.fail_once` to watch a task fail and then succeed on retry. To run it yourself: `docker compose up --build -d`, then open <http://localhost:8081>. A guided walkthrough is in [docs/demo.md](docs/demo.md).
 
 ![FLOWGRID dashboard showing task status, success rate and worker activity](docs/images/dashboard-overview.png)
@@ -364,7 +364,7 @@ python flowgrid_smoke_test.py
 
 **Security and deployment**
 
-- No authentication, authorization or tenant isolation. The public demo applies a shared in-memory limit of 60 task mutations per minute per API process (submissions and cancellations); this is an abuse-control measure, not access control. Compose publishes the API and dashboard on `127.0.0.1` only. **Do not submit private data or run it where untrusted users could reach anything that matters.**
+- No authentication, authorization or tenant isolation. The public demo applies a shared in-memory limit of 60 task mutations per minute per API process (submissions and cancellations); this is an abuse-control measure, not access control. Write requests are capped at 64 KiB and task payloads at 32 KiB. The API adds browser security headers, but those do not replace access control. Compose publishes the API and dashboard on `127.0.0.1` only. **Do not submit private data or run it where untrusted users could reach anything that matters.**
 - The database password in `.env.example` and `docker-compose.yml` is for local development only.
 - No backups, metrics export or high availability. The local stack has no TLS (the public demo gets HTTPS from Render). No load testing has been done.
 

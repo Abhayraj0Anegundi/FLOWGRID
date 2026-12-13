@@ -67,6 +67,31 @@ def test_the_limit_clears_after_a_minute(client, submit_limit, monkeypatch):
     assert submit(client).status_code == 202
 
 
+def test_api_rejects_write_request_bodies_over_64_kibibytes(client):
+    response = client.post(
+        "/api/v1/tasks",
+        content=b"x" * (64 * 1024 + 1),
+        headers={
+            "Content-Type": "application/json",
+            "Origin": "http://localhost:5173",
+        },
+    )
+
+    assert response.status_code == 413
+    assert response.headers["Access-Control-Allow-Origin"] == "http://localhost:5173"
+
+
+def test_api_adds_security_headers_and_hsts_for_https_requests(client):
+    response = client.get("/health", headers={"x-forwarded-proto": "https"})
+
+    assert response.status_code == 200
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert "camera=()" in response.headers["Permissions-Policy"]
+    assert response.headers["Strict-Transport-Security"] == "max-age=31536000; includeSubDomains"
+
+
 def test_all_in_one_runs_one_of_each_service_and_the_requested_workers():
     commands = all_in_one.service_commands(3, "10000")
     assert list(commands) == ["api", "dispatcher", "worker-1", "worker-2", "worker-3"]
